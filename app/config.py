@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     qdrant_api_key: str = ""   # only needed for Qdrant Cloud
     qdrant_https: bool = False  # set true for Qdrant Cloud / TLS endpoints
     embed_model: str = "jinaai/jina-embeddings-v2-base-code"
-    collection_name: str = "codebase_chunks"
+    collection_name: str = "codebase_chunks_fastembed"
     groq_model: str = "openai/gpt-oss-120b"
     groq_fast_model: str = "openai/gpt-oss-20b"
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct:free"

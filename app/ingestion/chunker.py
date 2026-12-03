@@ -56,6 +56,13 @@ def default_token_counter(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+def _count_file_lines(text: str) -> int:
+    line_count = text.count("\n")
+    if text and not text.endswith("\n"):
+        line_count += 1
+    return max(1, line_count)
+
+
 @dataclass
 class CodeChunk:
     file_path: str
@@ -776,7 +783,7 @@ def extract_chunks(
     if not chunks:
         text = source.decode("utf-8", errors="ignore")
         if token_counter(text) <= target_tokens:
-            return [CodeChunk(file_path, "FILE", 1, text.count("\n") + 1, text, imports, parent_symbol=None)]
+            return [CodeChunk(file_path, "FILE", 1, _count_file_lines(text), text, imports, parent_symbol=None)]
         return split_text_with_overlap(
             text,
             0,
@@ -813,7 +820,7 @@ def chunk_file(
     if parser is None:
         text = source.decode("utf-8", errors="ignore")
         if token_counter(text) <= target_tokens:
-            return [CodeChunk(file_path, "FILE", 1, text.count("\n") + 1, text, parent_symbol=None)]
+            return [CodeChunk(file_path, "FILE", 1, _count_file_lines(text), text, parent_symbol=None)]
         return split_text_with_overlap(
             text,
             0,
@@ -843,7 +850,7 @@ def chunk_file(
     if not chunks:
         text = source.decode("utf-8", errors="ignore")
         if token_counter(text) <= target_tokens:
-            return [CodeChunk(file_path, "FILE", 1, text.count("\n") + 1, text, imports, parent_symbol=None)]
+            return [CodeChunk(file_path, "FILE", 1, _count_file_lines(text), text, imports, parent_symbol=None)]
         return split_text_with_overlap(
             text,
             0,

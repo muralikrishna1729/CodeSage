@@ -14,7 +14,7 @@ export const codesageApi = createApi({
   endpoints: (builder) => ({
     getRepositories: builder.query<Repository[], void>({ query: () => "repos", providesTags: ["Repositories"] }),
     getMetrics: builder.query<{ latency: LatencyMetric[] }, void>({ query: () => "metrics", providesTags: ["Metrics"] }),
-    startIngestion: builder.mutation<IngestResponse, { repo_url: string; force?: boolean }>({ query: (body) => ({ url: "ingest", method: "POST", body }), invalidatesTags: ["Ingestion"] }),
+    startIngestion: builder.mutation<IngestResponse, { repo_url: string; force?: boolean }>({ query: (body) => ({ url: "ingest", method: "POST", body }), invalidatesTags: ["Ingestion", "Repositories"] }),
     getIngestionStatus: builder.query<IngestStatus, string>({ query: (jobId) => `ingest/${encodeURIComponent(jobId)}`, providesTags: (_result, _error, jobId) => [{ type: "Ingestion", id: jobId }] }),
     chat: builder.mutation<ChatResponse, ChatRequest>({ query: (body) => ({ url: "chat", method: "POST", body }) }),
   }),

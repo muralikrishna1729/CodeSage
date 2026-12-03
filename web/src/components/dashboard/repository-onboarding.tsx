@@ -1,21 +1,12 @@
 ﻿"use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GitBranch, LoaderCircle, Plus, RefreshCw } from "lucide-react";
 import { Button, Surface } from "@/components/ui/primitives";
 import {
   useGetIngestionStatusQuery,
   useStartIngestionMutation,
-  type IngestStatus,
 } from "@/lib/services/codesageApi";
-
-type JobStatus = {
-  status: "queued" | "running" | "done" | "error";
-  stage: string;
-  elapsed_s: number;
-  chunks_stored: number | null;
-  error: string | null;
-};
 
 type AcceptedJob = {
   job_id: string;

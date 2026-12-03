@@ -37,6 +37,8 @@ def clone_repo(repo_url: str, force: bool = False) -> Path:
 
     existing_sha = None
     existing_is_clean = True
+    existing_repo = None
+
 
     if target_path.exists():
         try:
@@ -47,6 +49,10 @@ def clone_repo(repo_url: str, force: bool = False) -> Path:
         except (InvalidGitRepositoryError, NoSuchPathError, BadName):
             existing_sha = None
             existing_is_clean = True
+        finally:
+            close_repo = getattr(existing_repo, "close", None)
+            if callable(close_repo):
+                close_repo()
 
     if target_path.exists() and not existing_is_clean and not force:
         raise RuntimeError(

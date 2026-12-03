@@ -109,8 +109,8 @@ export function ApplicationShell({
   const refresh = useCallback(() => {
     dispatch(codesageApi.util.invalidateTags(["Repositories", "Metrics"]));
   }, [dispatch]);
-  const onOpenNavigation = useCallback(() => setNavigationOpen(true), []);
-  const onOpenInspector = useCallback(() => setInspectorOpen(true), []);
+  const onOpenNavigation = () => setNavigationOpen(true);
+  const onOpenInspector = () => setInspectorOpen(true);
 
   const connection = deriveConnection(
     repositoriesResource,
