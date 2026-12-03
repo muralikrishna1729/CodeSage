@@ -15,8 +15,10 @@ class Settings(BaseSettings):
     qdrant_port: int = 6333
     qdrant_api_key: str = ""   # only needed for Qdrant Cloud
     qdrant_https: bool = False  # set true for Qdrant Cloud / TLS endpoints
-    embed_model: str = "jinaai/jina-embeddings-v2-base-code"
-    collection_name: str = "codebase_chunks_fastembed"
+    embed_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = 768
+    embedding_batch_size: int = 32
+    collection_name: str = "codesage_gemini_768"
     groq_model: str = "openai/gpt-oss-120b"
     groq_fast_model: str = "openai/gpt-oss-20b"
     openrouter_model: str = "meta-llama/llama-3.3-70b-instruct:free"
