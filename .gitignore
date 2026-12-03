@@ -46,9 +46,9 @@ Plan/
 # Chainlit dedicated venv (3.13)
 .venv-chainlit/
 
-
 # Service logs
 *.log
+
 # Personal notes & chat exports (never pushed)
 interview_prep.md
 Claude-Codesage project overview.md
@@ -57,18 +57,13 @@ Codesage project Build  Guide.md
 # Local runtime databases
 tickets.db
 data/*.sqlite3
+
+# Local artifacts and debugging output
 2026-11-21-014017-01
 CodeSage_pre_rewrite_session.txt
 backup/
 check_jobs.py
 debug_jobs.py
-docs/
 embed_store_head.txt
 eval/results/codesage-retrieval.json
 findings.md
-tests/conftest.py
-tests/test_fastembed.py
-tests/test_fastembed_audit.py
-tests/test_frontend_auth.py
-tests/test_ingestion_atomicity.py
-web/src/lib/services/codesageApi.test.ts
