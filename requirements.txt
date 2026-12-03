@@ -10,7 +10,7 @@ smmap==5.0.3
 urllib3==2.7.0
 fastapi==0.141.1
 uvicorn[standard]==0.52.4
-fastembed==0.9.1
+google-genai>=1.0.0,<2.0.0
 qdrant-client==1.19.0
 langgraph==1.2.11
 langsmith>=0.1.0
