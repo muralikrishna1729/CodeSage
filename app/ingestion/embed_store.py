@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 from functools import wraps
 
-from fastembed import TextEmbedding, SparseTextEmbedding
+from .embeddings import embed_documents, embed_query, sparse_vector, token_counter
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -38,108 +38,20 @@ settings = Settings()
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Cache directory — configurable via FASTEMBED_CACHE_PATH
-# ---------------------------------------------------------------------------
-CACHE_DIR = os.environ.get(
-    "FASTEMBED_CACHE_PATH",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), ".model_cache"),
-)
-
-# ---------------------------------------------------------------------------
 # Per-repository ingestion locks
 # ---------------------------------------------------------------------------
 _REPO_INGEST_LOCKS: dict[str, threading.Lock] = {}
 _REPO_INGEST_LOCKS_GUARD = threading.Lock()
 
-# ---------------------------------------------------------------------------
-# Dense model (FastEmbed TextEmbedding, CPU ONNX)
-# ---------------------------------------------------------------------------
-_model: TextEmbedding | None = None
-_model_lock = threading.Lock()
-
-
-def get_model() -> TextEmbedding:
-    """Return the singleton dense-embedding model, initializing it once."""
-    global _model
-    if _model is None:
-        with _model_lock:
-            if _model is None:  # double-checked locking
-                try:
-                    _model = TextEmbedding(
-                        model_name=settings.embed_model,
-                        cache_dir=CACHE_DIR,
-                        providers=["CPUExecutionProvider"],
-                        lazy_load=True,
-                        threads = 2
-                    )
-                    logger.info(
-                        "[embed] FastEmbed TextEmbedding loaded: %s (CPU ONNX)",
-                        settings.embed_model,
-                    )
-                except Exception as exc:
-                    logger.error("[embed] Failed to initialize TextEmbedding: %s", exc)
-                    raise
-    return _model
-
-
-# ---------------------------------------------------------------------------
-# Sparse model (BM25)
-# ---------------------------------------------------------------------------
-_sparse_model: SparseTextEmbedding | None = None
-_sparse_model_lock = threading.Lock()
-
-
-def get_sparse_model() -> SparseTextEmbedding:
-    """Return the singleton BM25 sparse model, initializing it once."""
-    global _sparse_model
-    if _sparse_model is None:
-        with _sparse_model_lock:
-            if _sparse_model is None:
-                _sparse_model = SparseTextEmbedding(
-                    model_name="Qdrant/bm25",
-                    cache_dir=CACHE_DIR,
-                )
-    return _sparse_model
-
 
 def get_token_counter() -> TokenCounter:
-    """
-    Return FastEmbed's public token-count callable for the configured model.
+    """Return the lightweight chunk-size estimator; no local model is loaded."""
+    return token_counter
 
-    The shared TextEmbedding instance owns the model-specific tokenizer, so
-    counting neither scans unrelated caches nor runs a dummy embedding.
-    """
-    model = get_model()
-
-    def count_tokens(text: str) -> int:
-        return model.token_count(text) if text else 0
-
-    return count_tokens
-
-
-# ---------------------------------------------------------------------------
-# Warmup
-# ---------------------------------------------------------------------------
 
 def warmup() -> float:
-    """
-    Load both embedding models and run one sample encode.
-
-    Prevents the first real request from paying the full model-load cost,
-    which would otherwise distort latency metrics.
-
-    Returns:
-        Seconds the warmup took (0.0 if already warm).
-    """
-    t0 = time.perf_counter()
-    sample = ["warmup"]
-
-    dense_vecs = list(get_model().embed(sample))
-    assert len(dense_vecs) == 1, "Dense warmup produced unexpected output"
-
-    list(get_sparse_model().embed(sample))
-
-    return round(time.perf_counter() - t0, 3)
+    """No local model warmup is needed; Gemini initializes on first request."""
+    return 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -229,31 +141,13 @@ def ensure_collection(name: str):
 # ---------------------------------------------------------------------------
 
 def _embed_documents(texts: list[str]) -> list[list[float]]:
-    """
-    Embed a list of document texts using FastEmbed.
-
-    Returns:
-        List of float vectors, one per input text, preserving order.
-    """
-    if not texts:
-        return []
-    model = get_model()
-    # FastEmbed.embed() returns a generator of numpy arrays
-    vectors = list(model.embed(texts, batch_size=4))
-    return [v.tolist() for v in vectors]
+    """Embed repository chunks with Gemini's RETRIEVAL_DOCUMENT task."""
+    return embed_documents(texts)
 
 
 def _embed_query(query: str) -> list[float]:
-    """
-    Embed a single query string using FastEmbed.
-
-    For jinaai/jina-embeddings-v2-base-code, FastEmbed uses the same
-    embedding method for documents and queries (symmetric model; no
-    separate query prefix required by the ONNX export).
-    """
-    model = get_model()
-    vectors = list(model.embed([query]))
-    return vectors[0].tolist()
+    """Embed a user question or repository map with Gemini's retrieval task."""
+    return embed_query(query)
 
 
 # ---------------------------------------------------------------------------
@@ -344,7 +238,7 @@ def store_chunks(
     dense_embeddings = _embed_documents(texts)
 
     _stage(progress, f"Generating sparse BM25 vectors for {len(texts)} chunks...")
-    sparse_embeddings = list(get_sparse_model().embed(texts, batch_size=4))
+    sparse_embeddings = [sparse_vector(text) for text in texts]
 
     if len(dense_embeddings) != len(chunks) or len(sparse_embeddings) != len(chunks):
         raise RuntimeError(
@@ -353,7 +247,7 @@ def store_chunks(
 
     points = []
     for i, chunk in enumerate(chunks):
-        s_vec = sparse_embeddings[i]
+        s_indices, s_values = sparse_embeddings[i]
         file_path = chunk.file_path if hasattr(chunk, "file_path") else chunk["file_path"]
         func_name = chunk.function_name if hasattr(chunk, "function_name") else chunk["function_name"]
         start_line = chunk.start_line if hasattr(chunk, "start_line") else chunk["start_line"]
@@ -384,8 +278,8 @@ def store_chunks(
                 vector={
                     "dense": dense_embeddings[i],
                     "sparse": SparseVector(
-                        indices=s_vec.indices.tolist(),
-                        values=s_vec.values.tolist(),
+                        indices=s_indices,
+                        values=s_values,
                     ),
                 },
                 payload=payload,
@@ -688,11 +582,8 @@ def search(
 ):
     """Hybrid search scoped to the active generation, or legacy-only data."""
     dense_vec = _embed_query(query)
-    sparse_obj = list(get_sparse_model().query_embed(query))[0]
-    sparse_vec = SparseVector(
-        indices=sparse_obj.indices.tolist(),
-        values=sparse_obj.values.tolist(),
-    )
+    sparse_indices, sparse_values = sparse_vector(query)
+    sparse_vec = SparseVector(indices=sparse_indices, values=sparse_values)
 
     active_generation = generation
     manifest = None
