@@ -5,7 +5,8 @@ FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    FASTEMBED_CACHE_PATH=/app/.cache/fastembed
 
 # git is required by GitPython when /ingest clones repos
 RUN apt-get update && apt-get install -y --no-install-recommends git \
@@ -13,18 +14,35 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
 
 WORKDIR /app
 
-# Install the CPU-only torch wheel first (much smaller than the default CUDA
-# build); the unpinned `torch` line in requirements.txt then resolves as satisfied.
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
-
+# Install dependencies before copying source for better layer caching.
+# fastembed==0.9.1 pulls in CPU onnxruntime automatically — no CUDA packages.
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app/ app/
 
-# Bake the embedding model into the image so the first /ingest works even
-# without Hugging Face access at runtime.
-RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('jinaai/jina-embeddings-v2-base-code', trust_remote_code=True, cache_folder='/app/app/ingestion/.model_cache')"
+# ---------------------------------------------------------------------------
+# Bake the FastEmbed ONNX model into the image.
+# This runs CPU inference to verify the model is functional before shipping.
+# The cache directory matches FASTEMBED_CACHE_PATH so the app finds it at
+# runtime without re-downloading.
+# ---------------------------------------------------------------------------
+RUN python -c "\
+import os, numpy as np; \
+from fastembed import TextEmbedding; \
+cache = os.environ.get('FASTEMBED_CACHE_PATH', '/app/.cache/fastembed'); \
+print(f'[docker-build] Preloading FastEmbed model to {cache}...', flush=True); \
+model = TextEmbedding(model_name='jinaai/jina-embeddings-v2-base-code', cache_dir=cache, providers=['CPUExecutionProvider']); \
+texts = ['How does Python list comprehension work?', 'def add(a, b):\n    return a + b']; \
+embs = list(model.embed(texts)); \
+assert len(embs) == 2, f'Expected 2 embeddings, got {len(embs)}'; \
+assert embs[0].shape == (768,), f'Expected dim 768, got {embs[0].shape}'; \
+assert embs[1].shape == (768,), f'Expected dim 768, got {embs[1].shape}'; \
+assert np.all(np.isfinite(embs[0])) and np.all(np.isfinite(embs[1])), 'Non-finite values'; \
+v0 = embs[0].tolist(); \
+assert isinstance(v0, list) and len(v0) == 768; \
+print(f'[docker-build] FastEmbed model verified: dim={embs[0].shape[0]}, CPU ONNX', flush=True); \
+"
 
 EXPOSE 8010 8501
 

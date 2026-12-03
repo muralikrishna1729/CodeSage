@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReactNode, FormEvent, KeyboardEvent } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode, ReactElement } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import rehypeHighlight from "rehype-highlight";
 import {
   ArrowUp,
   Bot,
@@ -36,129 +39,114 @@ const suggestedQuestions = [
   "How does a chat request reach LangGraph?",
 ];
 
+const sourceLabels: Record<ChatSource, string> = {
+  kb: "Codebase",
+  web: "Web",
+  direct: "Direct",
+  fallback: "Limited context",
+};
+
 function copyText(value: string): void {
   if (typeof navigator !== "undefined" && navigator.clipboard) {
     void navigator.clipboard.writeText(value).catch(() => undefined);
   }
 }
 
-function renderInlineMarkdown(value: string): ReactNode[] {
-  const delimiter = String.fromCharCode(96);
-  const pattern = new RegExp(
-    "(" + delimiter + "[^" + delimiter + "]+" + delimiter + "|\\*\\*[^*]+\\*\\*)",
-    "g",
-  );
+function extractCodeText(node: React.ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
 
-  return value.split(pattern).map((part, index) => {
-    if (part.startsWith(delimiter) && part.endsWith(delimiter)) {
-      return (
-        <code
-          key={index}
-          className="atlas-mono rounded bg-[var(--surface-hover)] px-1.5 py-0.5 text-[0.9em] text-[var(--primary-strong)]"
-        >
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-    if (part.startsWith("**") && part.endsWith("**")) {
-      return <strong key={index} className="font-semibold text-[var(--foreground)]">{part.slice(2, -2)}</strong>;
-    }
-    return <span key={index}>{part}</span>;
-  });
-}
+  if (Array.isArray(node)) {
+    return node.map(extractCodeText).join("");
+  }
 
-function renderTextBlocks(value: string, prefix: string): ReactNode[] {
-  return value
-    .trim()
-    .split(/\n\s*\n/)
-    .filter(Boolean)
-    .map((block, index) => {
-      const lines = block.split("\n");
-      const key = prefix + "-" + index;
+  if (
+    node &&
+    typeof node === "object" &&
+    "props" in node
+  ) {
+    return extractCodeText(
+      (node as React.ReactElement<{ children?: React.ReactNode }>).props.children
+    );
+  }
 
-      if (lines.every((line) => line.trim().startsWith("- "))) {
-        return (
-          <ul key={key} className="my-2 list-disc space-y-1 pl-5 text-sm leading-7 text-[var(--muted-strong)]">
-            {lines.map((line, lineIndex) => (
-              <li key={lineIndex}>{renderInlineMarkdown(line.trim().slice(2))}</li>
-            ))}
-          </ul>
-        );
-      }
-
-      if (lines.length === 1 && /^#{1,3}\s/.test(lines[0])) {
-        const heading = lines[0].replace(/^#{1,3}\s/, "");
-        return (
-          <h3 key={key} className="atlas-display mb-2 mt-4 text-base font-semibold text-[var(--foreground)]">
-            {renderInlineMarkdown(heading)}
-          </h3>
-        );
-      }
-
-      return (
-        <p key={key} className="my-2 whitespace-pre-wrap text-sm leading-7 text-[var(--muted-strong)]">
-          {lines.map((line, lineIndex) => (
-            <span key={lineIndex}>
-              {lineIndex > 0 && <br />}
-              {renderInlineMarkdown(line)}
-            </span>
-          ))}
-        </p>
-      );
-    });
+  return "";
 }
 
 function AssistantAnswer({ content }: { content: string }) {
-  const fence = String.fromCharCode(96).repeat(3);
-  const codeBlockPattern = new RegExp(
-    fence + "([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)" + fence,
-    "g",
-  );
-  const nodes: ReactNode[] = [];
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  let blockIndex = 0;
+  return (
+    <div className="chat-markdown min-w-0">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeHighlight]}
+        components={{
+          pre({ children }) {
+            const codeElement = Array.isArray(children)
+              ? children.find(
+                  (child) =>
+                    child &&
+                    typeof child === "object" &&
+                    "props" in child
+                )
+              : children;
 
-  while ((match = codeBlockPattern.exec(content)) !== null) {
-    if (match.index > cursor) {
-      nodes.push(...renderTextBlocks(content.slice(cursor, match.index), "text-" + blockIndex));
-    }
+            const codeProps =
+              codeElement &&
+              typeof codeElement === "object" &&
+              "props" in codeElement
+                ? (codeElement as ReactElement<{
+                    className?: string;
+                    children?: ReactNode;
+                  }>).props
+                : undefined;
 
-    const language = match[1] || "code";
-    const code = match[2].replace(/\n$/, "");
-    nodes.push(
-      <div
-        key={"code-" + blockIndex}
-        className="my-4 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[#151a17] text-[#e6ece6]"
+            const language =
+              /language-([\w+-]+)/.exec(codeProps?.className ?? "")?.[1] ??
+              "code";
+
+            const codeText = extractCodeText(
+              codeProps?.children ?? children
+            ).replace(/\n$/, "");
+
+            return (
+              <div className="my-4 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[#151a17] text-[#e6ece6]">
+                <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
+                  <span className="atlas-mono text-[10px] uppercase tracking-[0.14em] text-[#a6b7aa]">
+                    {language}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => copyText(codeText)}
+                    className="inline-flex items-center gap-1.5 rounded px-2 py-1 text-[10px] text-[#c9d5cc] transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-soft)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)]"
+                    aria-label="Copy code"
+                  >
+                    <Copy size={12} aria-hidden="true" />
+                    Copy
+                  </button>
+                </div>
+
+                <pre className="m-0 overflow-x-auto p-4">
+                  {children}
+                </pre>
+              </div>
+            );
+          },
+
+          code({ className, children, ...props }) {
+            return (
+              <code className={className} {...props}>
+                {children}
+              </code>
+            );
+          },
+        }}
       >
-        <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
-          <span className="atlas-mono text-[10px] uppercase tracking-[0.14em] text-[#a6b7aa]">
-            {language}
-          </span>
-          <button
-            type="button"
-            onClick={() => copyText(code)}
-            className="inline-flex items-center gap-1.5 rounded px-2 py-1 text-[10px] text-[#c9d5cc] transition-colors hover:bg-white/10"
-            aria-label="Copy code"
-          >
-            <Copy size={12} aria-hidden="true" />
-            Copy
-          </button>
-        </div>
-        <pre className="overflow-x-auto p-4 text-xs leading-6">
-          <code className="atlas-mono">{code}</code>
-        </pre>
-      </div>,
-    );
-    cursor = codeBlockPattern.lastIndex;
-    blockIndex += 1;
-  }
-
-  if (cursor < content.length) {
-    nodes.push(...renderTextBlocks(content.slice(cursor), "text-" + blockIndex));
-  }
-
-  return <div className="min-w-0">{nodes}</div>;
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
 }
 
 function getChatError(error: unknown): string {
@@ -281,7 +269,7 @@ export function ChatWorkspace({
 
   return (
     <main className="flex min-h-screen min-w-0 flex-1 flex-col">
-      <div className="mx-auto flex h-screen max-h-screen w-full max-w-[1120px] min-w-0 flex-col px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
+      <div className="mx-auto flex h-screen max-h-screen w-full max-w-[1180px] min-w-0 flex-col px-4 py-5 sm:px-6 lg:px-10 lg:py-7">
         <header className="flex flex-col gap-4 border-b border-[var(--border)] pb-5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 items-start gap-3">
             <div className="flex shrink-0 gap-1 xl:hidden">
@@ -336,7 +324,7 @@ export function ChatWorkspace({
                 onAssistantAnswer(null, null);
               }}
               disabled={repositoryLoading || repositories.length === 0}
-              className="h-10 w-full rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs text-[var(--foreground)] outline-none transition-colors focus:border-[var(--primary)] disabled:opacity-60"
+              className="h-10 w-full rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-xs text-[var(--foreground)] outline-none transition-[border-color,box-shadow] focus:border-[var(--border-strong)] focus:ring-1 focus:ring-[var(--primary-soft)] disabled:opacity-60"
             >
               <option value="">Select a repository</option>
               {repositories.map((repository) => (
@@ -383,7 +371,7 @@ export function ChatWorkspace({
                         key={question}
                         type="button"
                         onClick={() => setInput(question)}
-                        className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-left text-xs leading-5 text-[var(--muted-strong)] transition-colors hover:border-[var(--primary)] hover:bg-[var(--surface-raised)] hover:text-[var(--foreground)]"
+                        className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 text-left text-xs leading-5 text-[var(--muted-strong)] transition-colors hover:border-[var(--primary)] hover:bg-[var(--surface-raised)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary-soft)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface)]"
                       >
                         <MessageSquare size={14} className="mb-2 text-[var(--primary)]" aria-hidden="true" />
                         {question}
@@ -404,7 +392,7 @@ export function ChatWorkspace({
                 )}
               </div>
             ) : (
-              <div className="mx-auto flex max-w-3xl flex-col gap-6">
+                <div className="mx-auto flex max-w-[780px] flex-col gap-7">
                 {messages.map((message, index) => (
                   <article
                     key={index}
@@ -430,8 +418,8 @@ export function ChatWorkspace({
                         {message.role === "assistant" && (
                           <div className="flex items-center gap-2">
                             {message.source && (
-                              <span className="rounded-full border border-[var(--border)] bg-[var(--surface-raised)] px-2 py-1 text-[9px] font-medium text-[var(--muted)]">
-                                Answer source: {message.source}
+                              <span className="rounded-full border border-[var(--primary)]/20 bg-[var(--primary-soft)] px-2 py-1 text-[9px] font-medium text-[var(--primary-strong)]">
+                                Source · {sourceLabels[message.source]}
                               </span>
                             )}
                             <button
@@ -498,7 +486,7 @@ export function ChatWorkspace({
 
             <form
               onSubmit={submitForm}
-              className="mx-auto max-w-3xl rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-2 shadow-[0_8px_30px_var(--shadow)] focus-within:border-[var(--primary)]"
+              className="mx-auto max-w-[780px] rounded-2xl border border-[var(--border-strong)] bg-[var(--surface)] p-2 shadow-[0_8px_30px_var(--shadow)] transition-[border-color,box-shadow] focus-within:border-[var(--border-strong)] focus-within:shadow-[0_10px_34px_var(--shadow)]"
             >
               <textarea
                 id="question-input"
@@ -509,7 +497,7 @@ export function ChatWorkspace({
                 onKeyDown={handleComposerKeyDown}
                 disabled={!activeRepository || loading}
                 rows={2}
-                className="max-h-40 min-h-16 w-full resize-y border-0 bg-transparent px-3 py-2 text-sm leading-6 text-[var(--foreground)] outline-none placeholder:text-[var(--muted)] disabled:cursor-not-allowed disabled:opacity-60"
+                className="max-h-40 min-h-16 w-full resize-y border-0 bg-transparent px-3 py-2 text-sm leading-6 text-[var(--foreground)] outline-none placeholder:text-[var(--muted)] disabled:cursor-not-allowed disabled:opacity-60 focus:border-[var(--border-strong)] focus:ring-1 focus:ring-[var(--primary-soft)]"
               />
               <div className="flex items-center justify-between gap-3 px-2 pb-1">
                 <span className="text-[10px] text-[var(--muted)]">
