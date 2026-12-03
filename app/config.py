@@ -37,6 +37,10 @@ class Settings(BaseSettings):
             raise ValueError("chunk_overlap_tokens must be smaller than chunk_target_tokens")
         if self.context_max_tokens <= 0:
             raise ValueError("context_max_tokens must be positive")
+        if self.embedding_dimensions <= 0:
+            raise ValueError("embedding_dimensions must be positive")
+        if self.embedding_batch_size <= 0:
+            raise ValueError("embedding_batch_size must be positive")
         return self
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
