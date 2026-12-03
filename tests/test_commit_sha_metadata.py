@@ -5,29 +5,17 @@ COMMIT_SHA = "a" * 40
 
 
 def setup_models(monkeypatch):
-    class FakeDenseResult:
-        def __init__(self, data):
-            self.data = data
-
-        def tolist(self):
-            return self.data
-
-    class FakeDenseModel:
-        def encode(self, texts, **kwargs):
-            if isinstance(texts, str):
-                return FakeDenseResult([0.1] * 768)
-            return FakeDenseResult([[0.1] * 768 for _ in texts])
-
-    class FakeSparseVec:
-        indices = SimpleNamespace(tolist=lambda: [1, 2])
-        values = SimpleNamespace(tolist=lambda: [0.5, 0.5])
-
-    class FakeSparseModel:
-        def embed(self, texts, **kwargs):
-            return [FakeSparseVec() for _ in texts]
-
-    monkeypatch.setattr(embed_store, "get_model", lambda: FakeDenseModel())
-    monkeypatch.setattr(embed_store, "get_sparse_model", lambda: FakeSparseModel())
+    monkeypatch.setattr(
+        embed_store,
+        "_embed_documents",
+        lambda texts: [[0.1] * 768 for _ in texts],
+    )
+    monkeypatch.setattr(embed_store, "_embed_query", lambda text: [0.1] * 768)
+    monkeypatch.setattr(
+        embed_store,
+        "sparse_vector",
+        lambda text: ([1, 2], [0.5, 0.5]),
+    )
     monkeypatch.setattr(embed_store, "ensure_collection", lambda *a, **k: None)
 
 
