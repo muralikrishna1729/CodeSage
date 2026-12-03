@@ -101,7 +101,7 @@ def recreate_collection(name: str = settings.collection_name):
     client.recreate_collection(
         collection_name=name,
         vectors_config={
-            "dense": VectorParams(size=768, distance=Distance.COSINE),
+            "dense": VectorParams(size=settings.embedding_dimensions, distance=Distance.COSINE),
         },
         sparse_vectors_config={
             "sparse": SparseVectorParams(modifier=Modifier.IDF),
@@ -122,9 +122,9 @@ def ensure_collection(name: str):
         size = getattr(dense_cfg, "size", None)
     else:
         size = getattr(vectors_config, "size", None)
-    if size is not None and size != 768:
+    if size is not None and size != settings.embedding_dimensions:
         raise ValueError(
-            f"Collection '{name}' has dense dimension {size}; expected 768. "
+            f"Collection '{name}' has dense dimension {size}; expected {settings.embedding_dimensions}. "
             "The existing collection will not be recreated."
         )
     sparse_config = info.config.params.sparse_vectors
@@ -327,7 +327,7 @@ def store_repo_map(
 
     point = PointStruct(
         id=_stable_manifest_id(repo_name, collection),
-        vector={"dense": _embed_query(summary_text)},
+        vector={"dense": _embed_documents([summary_text])[0]},
         payload=payload,
     )
     client.upsert(collection_name=collection, points=[point])
