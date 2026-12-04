@@ -8,6 +8,9 @@ const githubRepoUrlSchema = z.string().min(1).max(300).url().refine((value) => {
     url.hostname === "github.com" &&
     !url.username &&
     !url.password &&
+    !url.port &&
+    !url.search &&
+    !url.hash &&
     pathParts.length === 2
   );
 });
