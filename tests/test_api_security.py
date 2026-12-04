@@ -49,6 +49,10 @@ def test_valid_api_key(client):
         "https://gitlab.com/owner/repo",
         "https://github.com/owner",
         "https://github.com/owner/repo/extra",
+        "https://user:pass@github.com/owner/repo",
+        "https://github.com:8443/owner/repo",
+        "https://github.com/owner/repo?ref=main",
+        "https://github.com/owner/repo#readme",
     ],
 )
 def test_reject_invalid_github_url(url):
