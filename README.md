@@ -1,164 +1,121 @@
 <div align="center">
 
-# CodeSage — Agentic Codebase RAG Assistant
+# CodeSage — Agentic Codebase Assistant
 
-**Ask questions about a GitHub repository. Get evidence-backed answers with file and line citations.**
+**Ask questions about public GitHub repositories. Explore architecture, trace implementation, and get evidence-backed answers.**
 
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Next.js](https://img.shields.io/badge/Web-Next.js_16-black?logo=next.js)](https://nextjs.org/)
 [![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph-1C3C3C)](https://langchain-ai.github.io/langgraph/)
 [![Qdrant](https://img.shields.io/badge/Vector_DB-Qdrant-DC244C)](https://qdrant.tech/)
-[![Docker](https://img.shields.io/badge/Containers-Docker-2496ED?logo=docker&logoColor=white)](https://www.docker.com/)
-
-*A repository-aware AI assistant that combines code retrieval, agentic routing, evidence grading, and web-search fallback.*
 
 </div>
 
 ---
 
-## Overview
+## What is CodeSage?
 
-CodeSage is an agentic Retrieval-Augmented Generation (RAG) system that answers natural-language questions about GitHub repositories. Ask about project architecture, specific functions, implementation details, or error messages. Answers can cite exact source files and line ranges.
+CodeSage is a repository-aware AI assistant. Give it a public GitHub repository URL, let it index the codebase, and ask questions in natural language.
 
-When the repository does not contain enough evidence, the agent can route a question to web search. If the available evidence is still weak, it can return an honest insufficient-evidence response rather than inventing an answer.
+It is designed for questions such as:
 
-### Why CodeSage?
+- What does this project do, and how is it structured?
+- Where is a particular API or feature implemented?
+- How do two modules interact?
+- What happens when a request enters the application?
+- Which files should I inspect to understand a particular workflow?
 
-- **Understand unfamiliar codebases:** Explore how files, functions, and components fit together.
-- **Cited answers:** Retrieve AST-aware code chunks with file and line metadata.
-- **Agentic routing:** Decide whether a question belongs to the codebase, web search, or a direct response.
-- **Evidence grading:** Check whether retrieved context is sufficient before generating a grounded answer.
-- **Structural context:** Include a repository map to help answer architecture-level questions.
-- **Provider fallback:** Use alternative LLM and web-search providers when the primary provider fails or reaches a limit.
+The assistant retrieves code chunks and repository-level structural context before generating an answer. The agent workflow can route questions to codebase retrieval, web search, or a direct response, and can assess whether the available evidence is sufficient.
 
-> **Implementation note:** The Docker-sandboxed code-execution tool is present in the project, but the current README/source notes indicate it is not wired into the agent graph by default.
-
----
+**Product scope:** public GitHub repositories, with no mandatory visitor account or login for the core experience. A global repository catalogue, private repositories, user workspaces, and RBAC are intentionally out of scope for the current version.
 
 ## Architecture
-
-The diagram below shows the main request path, repository ingestion components, LangGraph workflow, vector retrieval, and external model/search providers.
 
 <p align="center">
   <img src="assets/architecture.png" alt="CodeSage system architecture" width="100%">
 </p>
 
-### Agent Decision & Self-Correction Workflow
+### Ingestion and retrieval
+
+1. Validate a public HTTPS GitHub repository URL.
+2. Clone the repository and identify its commit revision.
+3. Parse supported source files with Tree-sitter and create AST-aware chunks.
+4. Generate dense embeddings with Gemini and lexical sparse vectors.
+5. Store vectors, source metadata, and repository manifest data in Qdrant.
+6. Retrieve relevant chunks with hybrid dense/sparse search and pass bounded context to the agent.
+
+Repository generations are staged before their manifest is published, so an incomplete re-index does not become the active generation.
+
+### Agent workflow
 
 <p align="center">
-  <img
-    src="assets/Agent Decision and Self-Correction Flow.png"
-    alt="CodeSage agent decision and self-correction workflow"
-    width="100%"
-  />
+  <img src="assets/Agent Decision and Self-Correction Flow.png" alt="CodeSage agent decision and self-correction workflow" width="100%">
 </p>
 
-<details>
-<summary>View Mermaid flowchart</summary>
-
-```mermaid
-flowchart TD
-    Q(["User question"]) --> R{"Router (LLM)<br/>Classifies intent"}
-
-    R -->|Codebase| RW["Rewrite query"]
-    RW --> RET["Retrieve top-k chunks<br/>+ repository map"]
-    RET --> GKB{"Grade codebase evidence"}
-
-    GKB -->|Sufficient| KB["Generate grounded answer<br/>with file:line citations"]
-    GKB -->|Insufficient| F["Honest fallback"]
-
-    R -->|Web search| WS["Search web<br/>Tavily → DuckDuckGo"]
-    WS --> GW{"Grade web evidence"}
-    GW -->|Sufficient| WEB["Generate from web evidence"]
-    GW -->|Insufficient| F
-
-    R -->|Direct| D["Direct answer"]
-
-    KB --> A(["Final response"])
-    WEB --> A
-    D --> A
-    F --> A
-```
-
-</details>
-
-### How codebase understanding works
-
-1. **AST-aware chunking** — Tree-sitter extracts function/class-oriented code chunks and records source location metadata.
-2. **Repository structure** — A repository map summarizes the directory tree, imports, README, and configuration context.
-3. **Context assembly** — Retrieval can include the repository map alongside relevant code chunks, supporting both specific and architecture-level questions.
-4. **Evidence-aware response** — The workflow grades retrieved context before generating an answer or taking a fallback path.
-
----
+The workflow routes a question, retrieves evidence when appropriate, grades retrieved context, and generates a grounded response or an insufficient-evidence fallback. Web search is available for questions that require external information.
 
 ## Technology stack
 
-| Layer | Technology | Purpose |
+| Layer | Technology | Responsibility |
 |---|---|---|
-| API | FastAPI | Ingestion and chat endpoints |
-| UI | Streamlit | Interactive chat interface and visible workflow steps |
-| Agent orchestration | LangGraph | Routing, workflow state, grading, and response flow |
-| Code parsing | Tree-sitter | AST-aware chunking |
-| Embeddings | `sentence-transformers/all-MiniLM-L6-v2` | Local text embeddings |
-| Vector database | Qdrant | Store and retrieve code chunks |
-| LLM providers | Groq, OpenRouter, Gemini | Model generation and provider fallback |
-| Web search | Tavily, DuckDuckGo | External evidence fallback |
-| Containers | Docker / Docker Compose | Qdrant and deployment services |
-| Evaluation | RAGAS | Faithfulness and answer-relevancy evaluation |
-
-The project is designed around free/open-source tooling and free provider tiers. Provider limits and pricing can change, and API keys may be needed for some providers.
-
----
+| Frontend | Next.js 16, React 19, TypeScript | Public chat experience and repository workflow |
+| UI data layer | Redux Toolkit, RTK Query | Client-side API state |
+| Backend | FastAPI, Pydantic | Chat, ingestion, status, and metrics endpoints |
+| Agent orchestration | LangGraph | Routing, retrieval, grading, and answer generation |
+| Code understanding | Tree-sitter | AST-aware parsing and chunking |
+| Dense embeddings | Gemini `gemini-embedding-001` | Semantic code and query vectors |
+| Sparse retrieval | Hashed lexical vectors + Qdrant IDF | Exact-term/code-symbol matching |
+| Vector database | Qdrant | Hybrid retrieval and repository metadata |
+| LLM providers | Groq, OpenRouter | Agent response generation and fallback |
+| Web search | Tavily, DuckDuckGo | External evidence when needed |
+| Job persistence | SQLite | Ingestion job status |
+| Testing | Pytest, Vitest, Testing Library | Backend and frontend validation |
 
 ## Project structure
 
 ```text
-codebase-rag-agent/
-├── requirements.txt
-├── docker-compose.yml
-├── .env.example
+CodeSage/
 ├── app/
-│   ├── config.py
-│   ├── ingestion/
-│   │   ├── clone.py
-│   │   ├── chunker.py
-│   │   ├── repo_map.py
-│   │   └── embed_store.py
-│   ├── agent/
-│   │   ├── state.py
-│   │   ├── llm_client.py
-│   │   ├── nodes.py
-│   │   └── graph.py
-│   ├── tools/
-│   │   ├── web_search.py
-│   │   └── code_exec.py
-│   ├── api/
-│   │   └── routes.py
-│   └── frontend/
-│       └── streamlit_app.py
-└── eval/
-    ├── eval_dataset.py
-    └── run_eval.py
+│   ├── agent/                 # LangGraph workflow and agent nodes
+│   ├── api/                   # FastAPI routes and service-key validation
+│   ├── ingestion/             # Clone, Tree-sitter, chunking, embeddings, Qdrant
+│   ├── persistence/           # Ingestion job persistence
+│   └── config.py
+├── web/                       # Next.js App Router frontend and BFF
+├── tests/                     # Backend tests
+├── eval/                      # Evaluation and latency tools
+├── assets/                    # Architecture and workflow diagrams
+├── Dockerfile                 # FastAPI backend image
+├── docker-compose.yml         # Local Qdrant service
+└── docker-compose.prod.yml    # Qdrant + private FastAPI service
 ```
 
----
-
-## Getting started
+## Local development
 
 ### Prerequisites
 
-- Python **3.13**
-- Docker and Docker Compose
-- API keys for the providers you intend to use: [Groq](https://console.groq.com/), [OpenRouter](https://openrouter.ai/), [Google AI Studio](https://aistudio.google.com/), and [Tavily](https://tavily.com/)
+- Python 3.13
+- Node.js version supported by the installed Next.js release
+- Docker Desktop / Docker Engine
+- Gemini API key for embeddings
+- At least one configured LLM provider key (Groq or OpenRouter)
 
-DuckDuckGo search is configured as a fallback and may not require an API key.
-
-### 1. Clone the repository
+### 1. Clone and configure
 
 ```bash
-git clone <your-repository-url>
-cd codebase-rag-agent
+git clone https://github.com/muralikrishna1729/CodeSage.git
+cd CodeSage
+cp .env.example .env
 ```
+
+Add provider keys to `.env`. Generate an internal backend service key:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Set the result as `CODESAGE_API_KEY`. This is a server-to-server credential between the Next.js BFF and FastAPI; it is not a visitor login or account credential.
 
 ### 2. Start Qdrant
 
@@ -166,178 +123,106 @@ cd codebase-rag-agent
 docker compose up -d
 ```
 
-Qdrant is expected to be available at `localhost:6333` for the local setup.
+The local Compose file maps Qdrant's container port 6333 to host port 6335. Keep `QDRANT_HOST=localhost` and set `QDRANT_PORT=6335` in `.env`.
 
-### 3. Install dependencies
+### 3. Install Python dependencies and start FastAPI
 
-Use Python 3.13 for the pinned Tree-sitter dependency combination described by the project.
+Use Python 3.13 for the pinned Tree-sitter dependency combination.
 
-```bash
-pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install -r requirements.txt
-```
-
-### 4. Configure environment variables
-
-```bash
-cp .env.example .env
-```
-
-Add the provider keys and any deployment-specific settings to `.env`. Do not commit real API keys.
-
-### 5. Run the backend and frontend
-
-In terminal 1:
-
-```bash
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 uvicorn app.api.routes:app --reload --port 8010
 ```
 
-In terminal 2:
+The backend requires the `CODESAGE_API_KEY` header on API requests. The Next.js BFF adds it server-side.
 
-```bash
-streamlit run app/frontend/streamlit_app.py
+### 4. Start the Next.js frontend
+
+In another terminal:
+
+```powershell
+cd web
+npm install
+Copy-Item .env.example .env.local
 ```
 
-Open the Streamlit UI at **http://localhost:8501**. Paste a public GitHub repository URL into the sidebar and start ingestion. The frontend uses `http://localhost:8010` by default; set `API_URL` if the backend runs elsewhere.
+Set these values in `web/.env.local`:
 
----
+```dotenv
+CODESAGE_API_BASE_URL=http://localhost:8010
+CODESAGE_API_KEY=the_same_generated_backend_service_key
+CODESAGE_BFF_ENABLED=true
+CODESAGE_ENABLE_INGESTION=true
+```
 
-## API endpoints
+Then run:
 
-The project notes identify these API routes:
+```powershell
+npm run dev
+```
+
+Open **http://localhost:3000**.
+
+## API overview
 
 | Endpoint | Purpose |
 |---|---|
-| `/ingest` | Ingest a repository |
-| `/ingest/async` | Start asynchronous ingestion |
-| `/ingest/status` | Check ingestion status |
-| `/chat` | Ask a question |
-| `/chat/debug` | Inspect chat/debug information |
-| `/metrics` | Latency percentiles (p50/p95/p99) per pipeline stage |
-| `/metrics/reset` | Clear all recorded latency samples |
-| `/repos` | List ingested repositories |
+| `POST /ingest/async` | Start public GitHub repository ingestion |
+| `GET /ingest/status/{job_id}` | Read ingestion progress |
+| `POST /chat` | Ask a question about an indexed repository |
+| `POST /chat/debug` | Chat with routing and evidence diagnostics |
+| `GET /repos` | List indexed repositories |
+| `GET /metrics` | Read pipeline latency percentiles |
+| `POST /metrics/reset` | Reset latency samples |
 
-For interactive API documentation during local development, open **http://localhost:8010/docs**.
+Interactive API documentation is available at **http://localhost:8010/docs** during local development. The backend endpoints require the internal `X-API-Key` header.
 
----
+## Public access and service protection
 
-## Deployment
+Visitors do not need to register or supply provider credentials. The service keeps its provider keys and backend service key on the server.
 
-The project includes a production Docker Compose configuration for the FastAPI backend, Streamlit frontend, and Qdrant.
+Current safeguards include:
 
-### Option A — Docker on a VM
+- HTTPS GitHub repository URL validation.
+- Bounded repository URL, chat question, message, and history sizes.
+- Configurable concurrent async-ingestion limit (`MAX_CONCURRENT_INGEST_JOBS`, default 2).
+- A server-side BFF that does not forward backend error bodies or expose the service key.
+- Separate feature gates for the BFF and ingestion.
 
-On a VM with Docker and Git installed:
+The ingestion semaphore is process-local and assumes a single backend worker. Before public launch, configure edge rate limits for chat and ingestion, keep FastAPI and Qdrant private, and use a shared queue/concurrency mechanism if the backend is scaled across workers or instances. The in-process semaphore alone is not a distributed rate limiter.
 
-```bash
-git clone <your-repository-url>
-cd codebase-rag-agent
-cp .env.example .env
-# Add your environment variables
-docker compose -p codesage-prod -f docker-compose.prod.yml up -d --build
-```
+## Deployment status and direction
 
-Typical local-to-VM service ports from the project configuration:
+The root Dockerfile builds the FastAPI backend. `docker-compose.prod.yml` runs Qdrant and the backend; it does not launch the retired Streamlit UI. Deploy the Next.js app as a separate server-capable web service and configure its server-side BFF environment variables.
 
-- Streamlit UI: `8501`
-- FastAPI: `8010`
-- Qdrant: `6333`
+Do not deploy the Next.js app as a static-only site: its Route Handlers are needed for the server-side API proxy. Cloudflare Workers can host Next.js with a compatible adapter, but the current project configuration still needs a deployment build/preview validation before that target should be considered production-ready.
 
-Use a reverse proxy such as Caddy or Nginx for HTTPS, and restrict direct access to backend/database ports as appropriate. Confirm the Compose port bindings and firewall rules before exposing the deployment publicly.
+## Validation commands
 
-### Option B — Managed app host + Qdrant Cloud
-
-1. Create a Qdrant Cloud cluster and obtain its URL and API key.
-2. Deploy the Docker-based backend as a web service.
-3. Configure the required LLM/search provider environment variables and Qdrant connection values.
-4. Deploy Streamlit separately if required, setting `API_URL` to the backend URL.
-5. Verify persistent storage, service networking, and provider connectivity.
-
-**Deployment caveat:** The code-execution tool is described as not connected to the agent graph by default. If it is later enabled, review its Docker daemon/socket requirements and security boundary before selecting a hosting platform.
-
----
-
-## Example demo walkthrough
-
-1. Ingest a public GitHub repository through the Streamlit sidebar.
-2. Ask a codebase question, such as: **“How does the router decide where to send a question?”**
-3. Check that the answer includes relevant source file and line citations.
-4. Ask a general development question, such as: **“What does `ECONNREFUSED` mean?”**, to exercise web-search routing.
-5. Ask a question that neither source can answer and verify that the system communicates the evidence gap.
-6. Observe the routing and grading steps exposed in the UI.
-
----
-
-## Evaluation
-
-The project uses RAGAS to evaluate dimensions including faithfulness and answer relevancy across codebase, web-fallback, and insufficient-evidence scenarios.
-
-Add actual evaluation results after running the evaluation pipeline:
-
-```text
-Faithfulness:          <measured result>
-Answer relevancy:      <measured result>
-Dataset size:          <number of questions>
-Evaluation date:       <date>
-```
-
-Do not publish placeholder scores as measured results. A lower faithfulness score on answers intentionally generated from fallback sources may reflect that those answers are not grounded in the repository; interpret metrics in the context of the source path.
-
-### Latency benchmarking
-
-`eval/latency_benchmark.py` drives a set of questions against a running backend, reads the live percentiles back from `GET /metrics`, and writes a Markdown + JSON report to `eval/results/`. It exists so latency numbers are a reproducible artifact rather than something eyeballed in a browser.
+Backend:
 
 ```bash
-# The target repo must already be ingested (see POST /ingest).
-python -m eval.latency_benchmark --repo support-ticket-ai --repeat 2
-python -m eval.latency_benchmark --repo KOT_AI --out my-baseline
-python -m eval.latency_benchmark --repo support-ticket-ai --question "Custom question?"
+python -m pytest
+docker build -t codesage-backend .
 ```
 
-Each report records the per-stage p50/p95/p99 **together with the sample count** behind each percentile, so thin samples are visible rather than silently misleading. Percentiles are computed server-side over a rolling window of the last 500 samples per stage (`app/metrics.py`).
+Frontend (from `web/`):
 
-Two things worth knowing when reading the output:
+```bash
+npm run test
+npm run typecheck
+npm run lint
+npm run build
+```
 
-- `retrieve_kb` excludes model initialization. The backend loads the embedding models in its FastAPI `lifespan` hook at startup, so the cold-start cost does not land in request metrics.
-- The LLM provider chain (`app/agent/llm_client.py`) tries Groq, then OpenRouter, then Gemini, and waits `RATE_LIMIT_RETRY_BACKOFF` (25 s) before one final retry. A stage that makes an LLM call therefore absorbs any provider failover, which is why `grade_web` can show multi-second figures while `web_search` stays fast.
-
----
-
-## Design decisions
-
-- **AST-aware chunks over arbitrary fixed-size chunks:** preserves meaningful function/class boundaries and source metadata.
-- **Repository map alongside code retrieval:** adds project-level context for questions spanning multiple files.
-- **Evidence grading before generation:** reduces the chance of treating weak retrieval as sufficient evidence.
-- **Provider fallback cascades:** improves resilience to rate limits and provider failures.
-- **Honest fallback behavior:** makes missing evidence explicit rather than presenting unsupported claims as facts.
-- **Local embeddings and self-hostable vector storage:** keeps core retrieval components under the developer's control.
+Run these checks against the deployment branch before merging or enabling public ingestion.
 
 ---
 
-## Known limitations
+## Current project focus
 
-- Multi-turn conversation context should be verified before assuming chat history is carried across requests.
-- Repository ingestion is described as a URL-plus-button flow rather than a multi-step ingestion wizard.
-- Retrieval is scoped to the ingested repository; re-ingestion replaces that repository's chunks.
-- Class-level chunking may produce large chunks for classes with many methods.
-- The code-execution tool exists in the project structure but is not wired into the agent graph by default.
-- Evaluation scores should be added only after running the evaluation pipeline.
+Make the core loop dependable: **paste a public GitHub URL → index the repository → ask useful questions → receive evidence-backed answers.**
 
----
-
-## Contributing
-
-Issues, bug reports, and pull requests are welcome. When reporting a retrieval or citation issue, include a minimal reproducible question and, when possible, the repository/file involved. Never include secrets, private source code, or API keys in public issues.
-
-## License
-
-Add the license that applies to this repository before distributing the project.
-
----
-
-<div align="center">
-
-**Built to make unfamiliar codebases easier to explore — with evidence, not guesswork.**
-
-</div>
+Features that do not improve that loop are deliberately deferred.
