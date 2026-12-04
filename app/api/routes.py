@@ -82,12 +82,12 @@ class RepoResponse(BaseModel):
 
 class ChatMessage(BaseModel):
     role: str = Field(min_length=1, max_length=20)
-    content: str = Field(min_length=1, max_length=4_000)
+    content: str = Field(min_length=1, max_length=12_000)
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=6_000)
     repo_name: str = Field(min_length=1, max_length=200)
-    history: list[ChatMessage] = Field(default_factory=list, max_length=12)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=8)
 
 
 
