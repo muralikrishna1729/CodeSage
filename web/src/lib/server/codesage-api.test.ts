@@ -220,7 +220,6 @@ describe("request validation and access gates", () => {
     },
   ])("rejects $label before an upstream request", async ({ invoke }) => {
     enableBff(true);
-    enableBff(true);
 
     const response = await invoke();
 
