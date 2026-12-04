@@ -249,6 +249,21 @@ describe("request validation and access gates", () => {
     expect(upstreamFetch).not.toHaveBeenCalled();
   });
 
+  it("rejects a request body above the BFF byte limit", async () => {
+    enableBff(true);
+    const route = await loadRoute("chat");
+    const response = await route.POST!(
+      jsonRequest("/api/codesage/chat", {
+        question: "x".repeat(140_000),
+        repo_name: "acme/widget",
+      }),
+    );
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: "REQUEST_TOO_LARGE" });
+    expect(upstreamFetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     "not-a-uuid",
     "0123456789abcdef0123456789abcdef",
