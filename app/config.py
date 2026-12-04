@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     embed_model: str = "gemini-embedding-001"
     embedding_dimensions: int = 768
     embedding_batch_size: int = 32
+    max_concurrent_ingest_jobs: int = 2
     collection_name: str = "codesage_gemini_768"
     groq_model: str = "openai/gpt-oss-120b"
     groq_fast_model: str = "openai/gpt-oss-20b"
@@ -41,6 +42,8 @@ class Settings(BaseSettings):
             raise ValueError("embedding_dimensions must be positive")
         if self.embedding_batch_size <= 0:
             raise ValueError("embedding_batch_size must be positive")
+        if self.max_concurrent_ingest_jobs <= 0:
+            raise ValueError("max_concurrent_ingest_jobs must be positive")
         return self
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
