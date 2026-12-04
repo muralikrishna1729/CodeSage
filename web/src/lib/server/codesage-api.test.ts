@@ -179,6 +179,56 @@ describe("request validation and access gates", () => {
   });
 
   it.each([
+    {
+      label: "an oversized chat question",
+      invoke: async () => {
+        const route = await loadRoute("chat");
+        return route.POST!(
+          jsonRequest("/api/codesage/chat", {
+            question: "x".repeat(6_001),
+            repo_name: "acme/widget",
+          }),
+        );
+      },
+    },
+    {
+      label: "too many chat history messages",
+      invoke: async () => {
+        const route = await loadRoute("chat");
+        return route.POST!(
+          jsonRequest("/api/codesage/chat", {
+            question: "Explain this repository",
+            repo_name: "acme/widget",
+            history: Array.from({ length: 13 }, () => ({
+              role: "user",
+              content: "hello",
+            })),
+          }),
+        );
+      },
+    },
+    {
+      label: "an oversized repository URL",
+      invoke: async () => {
+        const route = await loadRoute("ingest");
+        return route.POST!(
+          jsonRequest("/api/codesage/ingest", {
+            repo_url: `https://github.com/${"a".repeat(280)}/repo`,
+          }),
+        );
+      },
+    },
+  ])("rejects $label before an upstream request", async ({ invoke }) => {
+    enableBff(true);
+    enableBff(true);
+
+    const response = await invoke();
+
+    expect(response.status).toBe(400);
+    expect(upstreamFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
     "not-a-uuid",
     "0123456789abcdef0123456789abcdef",
   ])("rejects job ID %s outside the backend UUIDv4 hex format", async (jobId) => {
