@@ -311,6 +311,11 @@ def store_repo_map(
     for fname, content in repo_map["key_files"].items():
         summary_text += f"--- {fname} ---\n{content}\n\n"
 
+    # Gemini embedding inputs are limited to 2,048 tokens. Keep a conservative
+    # character-bounded representation for vectorization, while retaining the
+    # complete repository map in the manifest payload for chat context.
+    embedding_text = summary_text[:3000]
+
     payload = {
         "repo": repo_name,
         "file_path": "REPO_MAP",
@@ -327,7 +332,7 @@ def store_repo_map(
 
     point = PointStruct(
         id=_stable_manifest_id(repo_name, collection),
-        vector={"dense": _embed_documents([summary_text])[0]},
+        vector={"dense": _embed_documents([embedding_text])[0]},
         payload=payload,
     )
     client.upsert(collection_name=collection, points=[point])
