@@ -23,6 +23,7 @@ from app.ingestion.embed_store import ingest_repo, list_ingested_repos, warmup
 from app.agent.graph import agent_graph
 from app import metrics
 from app.persistence import job_store
+from app.config import settings
 
 
 @asynccontextmanager
@@ -50,6 +51,9 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Agentic Codebase RAG Assistant", dependencies=[Depends(require_api_key)], lifespan=lifespan)
+
+# Process-local admission control for the single-worker deployment model.
+_INGEST_SEMAPHORE = threading.BoundedSemaphore(settings.max_concurrent_ingest_jobs)
 
 class IngestRequest(BaseModel):
     repo_url: str = Field(min_length=1, max_length=300)
@@ -245,22 +249,34 @@ def _run_ingest_job(
             stage="Failed",
             error=str(e),
         )
+    finally:
+        _INGEST_SEMAPHORE.release()
 
 
 @app.post("/ingest/async", response_model=IngestJobAccepted, status_code=202)
 def ingest_async(req: IngestRequest):
     """Queue an ingestion and return immediately; poll /ingest/status/{job_id}."""
     validate_github_url(req.repo_url)  # ensure only HTTPS GitHub URLs are accepted
-    repo_name = _derive_repo_name(req.repo_url)
-    job_id = uuid4().hex
-    job_store.create_job(job_id, repo_name)
-    threading.Thread(
-        target=_run_ingest_job,
-        args=(job_id, req.repo_url, req.force, repo_name),
-        name=f"ingest-{repo_name}",
-        daemon=True,
-    ).start()
-    return IngestJobAccepted(job_id=job_id, repo_name=repo_name)
+    if not _INGEST_SEMAPHORE.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="Ingestion capacity is currently full; retry later",
+        )
+
+    try:
+        repo_name = _derive_repo_name(req.repo_url)
+        job_id = uuid4().hex
+        job_store.create_job(job_id, repo_name)
+        threading.Thread(
+            target=_run_ingest_job,
+            args=(job_id, req.repo_url, req.force, repo_name),
+            name=f"ingest-{repo_name}",
+            daemon=True,
+        ).start()
+        return IngestJobAccepted(job_id=job_id, repo_name=repo_name)
+    except Exception:
+        _INGEST_SEMAPHORE.release()
+        raise
 
 
 @app.get("/ingest/status/{job_id}", response_model=IngestJobStatus)
