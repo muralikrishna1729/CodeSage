@@ -157,6 +157,28 @@ describe("request validation and access gates", () => {
       },
     },
     {
+      name: "ingestion with a GitHub URL containing a query",
+      invoke: async () => {
+        const route = await loadRoute("ingest");
+        return route.POST!(
+          jsonRequest("/api/codesage/ingest", {
+            repo_url: "https://github.com/acme/widget?ref=main",
+          }),
+        );
+      },
+    },
+    {
+      name: "ingestion with GitHub URL credentials",
+      invoke: async () => {
+        const route = await loadRoute("ingest");
+        return route.POST!(
+          jsonRequest("/api/codesage/ingest", {
+            repo_url: "https://user:pass@github.com/acme/widget",
+          }),
+        );
+      },
+    },
+    {
       name: "chat with an invalid history message",
       invoke: async () => {
         const route = await loadRoute("chat");
