@@ -34,13 +34,51 @@ export const chatRequestSchema = z.object({
     .default([]),
 });
 
+const MAX_REQUEST_BODY_BYTES = 128 * 1024;
+
 export async function parseJsonRequest<T>(
   request: Request,
   schema: z.ZodType<T>,
 ): Promise<{ success: true; data: T } | { success: false; response: Response }> {
+  const declaredLength = request.headers.get("content-length");
+  if (declaredLength && Number(declaredLength) > MAX_REQUEST_BODY_BYTES) {
+    return {
+      success: false,
+      response: Response.json({ error: "REQUEST_TOO_LARGE" }, { status: 413 }),
+    };
+  }
+
   let body: unknown;
   try {
-    body = await request.json();
+    if (!request.body) {
+      throw new Error("Missing request body");
+    }
+
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_REQUEST_BODY_BYTES) {
+        await reader.cancel();
+        return {
+          success: false,
+          response: Response.json({ error: "REQUEST_TOO_LARGE" }, { status: 413 }),
+        };
+      }
+      chunks.push(value);
+    }
+
+    const bytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    body = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return {
       success: false,
