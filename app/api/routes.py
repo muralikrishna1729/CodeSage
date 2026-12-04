@@ -13,7 +13,7 @@ sys.path.insert(
 )
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pathlib import Path
 from starlette.concurrency import run_in_threadpool
 from fastapi import Depends
@@ -52,8 +52,8 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Agentic Codebase RAG Assistant", dependencies=[Depends(require_api_key)], lifespan=lifespan)
 
 class IngestRequest(BaseModel):
-    repo_url:str
-    force:bool= False 
+    repo_url: str = Field(min_length=1, max_length=300)
+    force: bool = False 
 
 class IngestResponse(BaseModel):
     repo_name:str 
@@ -77,13 +77,13 @@ class RepoResponse(BaseModel):
     points: int
 
 class ChatMessage(BaseModel):
-    role: str
-    content: str
+    role: str = Field(min_length=1, max_length=20)
+    content: str = Field(min_length=1, max_length=4_000)
 
 class ChatRequest(BaseModel):
-    question:str 
-    repo_name: str
-    history: list[ChatMessage] = []
+    question: str = Field(min_length=1, max_length=6_000)
+    repo_name: str = Field(min_length=1, max_length=200)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=12)
 
 
 
