@@ -27,10 +27,10 @@ export const chatRequestSchema = z.object({
     .array(
       z.object({
         role: z.string().min(1).max(20),
-        content: z.string().min(1).max(4_000),
+        content: z.string().min(1).max(12_000),
       }),
     )
-    .max(12)
+    .max(8)
     .default([]),
 });
 
