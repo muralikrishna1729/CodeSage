@@ -221,12 +221,12 @@ def _run_ingest_job(
     repo_name: str,
 ) -> None:
     """Background worker with persistent job tracking."""
-    _update_job(
-        job_id,
-        status="running",
-        stage="Starting ...",
-    )
     try:
+        _update_job(
+            job_id,
+            status="running",
+            stage="Starting ...",
+        )
         n = ingest_repo(
             repo_url,
             force=force,
