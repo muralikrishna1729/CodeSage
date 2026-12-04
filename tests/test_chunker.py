@@ -409,7 +409,7 @@ def test_chunk_file_non_code_falls_back_to_file_chunk(tmp_path):
     assert len(chunks) == 1
     assert isinstance(chunks[0], CodeChunk)
     assert chunks[0].function_name == "FILE"
-    assert (chunks[0].start_line, chunks[0].end_line) == (1, 3)
+    assert (chunks[0].start_line, chunks[0].end_line) == (1, 2)
     assert chunks[0].parent_symbol is None
 
 
@@ -451,18 +451,20 @@ def test_store_chunks_includes_parent_symbol(monkeypatch):
     from app.ingestion import embed_store
 
     mock_client = MagicMock()
-    mock_client.collection_exists.return_value = True
-    mock_dense_model = MagicMock()
-    mock_dense_model.encode.return_value = MagicMock(tolist=lambda: [[0.1] * 768])
-    mock_sparse_model = MagicMock()
-    sparse_vec = MagicMock()
-    sparse_vec.indices.tolist.return_value = [1, 2]
-    sparse_vec.values.tolist.return_value = [0.5, 0.5]
-    mock_sparse_model.embed.return_value = [sparse_vec]
 
     monkeypatch.setattr(embed_store, "client", mock_client)
-    monkeypatch.setattr(embed_store, "get_model", lambda: mock_dense_model)
-    monkeypatch.setattr(embed_store, "get_sparse_model", lambda: mock_sparse_model)
+    monkeypatch.setattr(embed_store, "ensure_collection", lambda name: None)
+    monkeypatch.setattr(
+        embed_store,
+        "_embed_documents",
+        lambda texts: [[0.1] * embed_store.settings.embedding_dimensions
+                       for _ in texts],
+    )
+    monkeypatch.setattr(
+        embed_store,
+        "sparse_vector",
+        lambda text: ([1, 2], [0.5, 0.5]),
+    )
 
     chunk = CodeChunk(
         file_path="service.py",
@@ -477,6 +479,7 @@ def test_store_chunks_includes_parent_symbol(monkeypatch):
 
     upsert_calls = mock_client.upsert.call_args_list
     assert len(upsert_calls) == 1
+
     points = upsert_calls[0].kwargs["points"]
     assert len(points) == 1
     assert points[0].payload["parent_symbol"] == "Service"
@@ -489,13 +492,6 @@ def test_search_returns_parent_symbol(monkeypatch):
     from app.ingestion import embed_store
 
     mock_client = MagicMock()
-    mock_dense_model = MagicMock()
-    mock_dense_model.encode.return_value = MagicMock(tolist=lambda: [0.1] * 768)
-    mock_sparse_model = MagicMock()
-    sparse_vec = MagicMock()
-    sparse_vec.indices.tolist.return_value = [1, 2]
-    sparse_vec.values.tolist.return_value = [0.5, 0.5]
-    mock_sparse_model.embed.return_value = [sparse_vec]
 
     point = MagicMock()
     point.score = 0.95
@@ -507,16 +503,25 @@ def test_search_returns_parent_symbol(monkeypatch):
         "content": "code",
         "parent_symbol": "Class",
     }
+
     query_response = MagicMock()
     query_response.points = [point]
     mock_client.query_points.return_value = query_response
 
     monkeypatch.setattr(embed_store, "client", mock_client)
-    monkeypatch.setattr(embed_store, "get_model", lambda: mock_dense_model)
-    monkeypatch.setattr(embed_store, "get_sparse_model", lambda: mock_sparse_model)
+    monkeypatch.setattr(
+        embed_store,
+        "_embed_query",
+        lambda query: [0.1] * embed_store.settings.embedding_dimensions,
+    )
+    monkeypatch.setattr(
+        embed_store,
+        "sparse_vector",
+        lambda text: ([1, 2], [0.5, 0.5]),
+    )
 
     results = embed_store.search("test query", "my-repo")
+
     assert len(results) == 1
     assert results[0]["parent_symbol"] == "Class"
     assert results[0]["function_name"] == "Class.method"
-

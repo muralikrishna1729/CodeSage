@@ -29,8 +29,31 @@ def setup_fake_pipeline(monkeypatch, tmp_path):
     monkeypatch.setattr(embed_store, "get_token_counter", lambda: lambda text: 1)
     monkeypatch.setattr(embed_store, "chunk_repo", lambda *a, **k: [CHUNK.copy()])
     monkeypatch.setattr(embed_store, "delete_repo_points", lambda *a, **k: None)
+    monkeypatch.setattr(
+        embed_store, "delete_points_by_generation", lambda *a, **k: None
+    )
     monkeypatch.setattr(embed_store, "store_chunks", lambda *a, **k: 1)
+    monkeypatch.setattr(embed_store, "_get_manifest_point", lambda *args, **kwargs: None)
     monkeypatch.setattr(embed_store, "store_repo_map", lambda *a, **k: None)
+
+
+def setup_stateful_manifest(monkeypatch):
+    published_manifests = {}
+    manifest_lock = threading.Lock()
+
+    def fake_get_manifest_point(repo_name, collection):
+        with manifest_lock:
+            manifest = published_manifests.get(repo_name)
+            return manifest.copy() if manifest else None
+
+    def fake_store_repo_map(*args, **kwargs):
+        with manifest_lock:
+            published_manifests[kwargs["repo_name"]] = {
+                "active_generation": kwargs["generation"]
+            }
+
+    monkeypatch.setattr(embed_store, "_get_manifest_point", fake_get_manifest_point)
+    monkeypatch.setattr(embed_store, "store_repo_map", fake_store_repo_map)
 
 
 def test_skip_when_same_commit_is_already_indexed(monkeypatch, tmp_path):
@@ -62,6 +85,7 @@ def test_reindex_when_commit_changes(monkeypatch, tmp_path):
     )
 
     saved_shas = []
+    published_manifest = {}
 
     def fake_store_chunks(chunks, **kwargs):
         saved_shas.append(kwargs["commit_sha"])
@@ -69,8 +93,13 @@ def test_reindex_when_commit_changes(monkeypatch, tmp_path):
 
     def fake_store_repo_map(*args, **kwargs):
         saved_shas.append(kwargs["commit_sha"])
+        published_manifest["active_generation"] = kwargs["generation"]
+
+    def fake_get_manifest_point(*args, **kwargs):
+        return published_manifest.copy() if published_manifest else None
 
     monkeypatch.setattr(embed_store, "store_chunks", fake_store_chunks)
+    monkeypatch.setattr(embed_store, "_get_manifest_point", fake_get_manifest_point)
     monkeypatch.setattr(embed_store, "store_repo_map", fake_store_repo_map)
 
     result = embed_store.ingest_repo(REPO_A)
@@ -81,6 +110,7 @@ def test_reindex_when_commit_changes(monkeypatch, tmp_path):
 
 def test_same_repository_ingestion_is_serialized(monkeypatch, tmp_path):
     setup_fake_pipeline(monkeypatch, tmp_path)
+    setup_stateful_manifest(monkeypatch)
 
     monkeypatch.setattr(
         embed_store,
@@ -148,6 +178,7 @@ def test_different_repositories_can_ingest_concurrently(
     monkeypatch, tmp_path
 ):
     setup_fake_pipeline(monkeypatch, tmp_path)
+    setup_stateful_manifest(monkeypatch)
 
     monkeypatch.setattr(
         embed_store,

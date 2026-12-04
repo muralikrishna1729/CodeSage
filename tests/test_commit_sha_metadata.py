@@ -17,7 +17,7 @@ def setup_models(monkeypatch):
         lambda text: ([1, 2], [0.5, 0.5]),
     )
     monkeypatch.setattr(embed_store, "ensure_collection", lambda *a, **k: None)
-
+    monkeypatch.setattr(embed_store,"_get_manifest_point",lambda *args, **kwargs: None)
 
 def test_store_chunks_saves_commit_sha(monkeypatch):
     setup_models(monkeypatch)
@@ -73,6 +73,9 @@ def test_store_repo_map_saves_commit_sha(monkeypatch):
 
 def test_search_returns_commit_sha(monkeypatch):
     setup_models(monkeypatch)
+    monkeypatch.setattr(
+        embed_store, "_get_manifest_point", lambda *args, **kwargs: None,
+    )
     payload = {
         "repo": "owner/repo",
         "file_path": "main.py",
@@ -101,6 +104,10 @@ def test_search_returns_commit_sha(monkeypatch):
 
 
 def test_get_repo_map_chunk_returns_commit_sha(monkeypatch):
+    monkeypatch.setattr(
+        embed_store, "_get_manifest_point",
+        lambda *args, **kwargs: {"repo": "owner/repo", "file_path": "REPO_MAP", "content": "DIRECTORY STRUCTURE:\nsrc/", "commit_sha": COMMIT_SHA},
+    )
     payload = {
         "repo": "owner/repo",
         "file_path": "REPO_MAP",

@@ -102,8 +102,15 @@ def test_concurrent_record_and_read_is_safe():
 
 
 @pytest.fixture
-def client():
-    return TestClient(routes.app, raise_server_exceptions=False)
+def client(monkeypatch):
+    from app.config import settings
+    test_api_key = "test-secret-key"
+    monkeypatch.setattr(settings, "api_key", test_api_key)
+    return TestClient(
+        routes.app,
+        raise_server_exceptions=False,
+        headers={"X-API-Key": test_api_key},
+    )
 
 
 def test_chat_route_records_chat_total(client, monkeypatch):

@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 from app.ingestion import clone
 
@@ -28,6 +29,14 @@ def test_clone_repo_uses_canonical_owner_repo_path(tmp_path, monkeypatch):
         return _FakeRepo()
 
     monkeypatch.setattr(clone.Repo, "clone_from", fake_clone_from)
+
+    monkeypatch.setattr(
+        clone.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            stdout="abc123\tHEAD\n",
+        ),
+    )
 
     result = clone.clone_repo(
         "https://github.com/Microsoft/TypeScript.git"
