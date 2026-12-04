@@ -158,5 +158,5 @@ def test_store_repo_map_bounds_embedding_but_preserves_full_manifest(monkeypatch
     payload = captured_upsert["points"][0].payload
     assert len(captured_embedding_text) == 1
     assert len(captured_embedding_text[0]) <= 3000
-    assert payload["content"].endswith("--- README.md ---\\nend-of-map\\n\\n")
+    assert payload["content"].endswith("--- README.md ---\nend-of-map\n\n")
     assert len(payload["content"]) > len(captured_embedding_text[0])
