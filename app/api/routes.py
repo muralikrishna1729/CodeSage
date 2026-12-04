@@ -158,11 +158,24 @@ def validate_github_url(repo_url: str) -> None:
     from urllib.parse import urlparse
     from fastapi import HTTPException
 
-    parsed = urlparse(repo_url)
-    if parsed.scheme != "https" or parsed.hostname != "github.com":
+    try:
+        parsed = urlparse(repo_url)
+        has_custom_port = parsed.port is not None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid GitHub repository URL") from exc
+
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "github.com"
+        or parsed.username
+        or parsed.password
+        or has_custom_port
+        or parsed.query
+        or parsed.fragment
+    ):
         raise HTTPException(
             status_code=400,
-            detail="Only HTTPS repositories hosted on github.com are supported",
+            detail="Use a plain HTTPS GitHub repository URL without credentials, ports, query, or fragment",
         )
     parts = [p for p in parsed.path.strip("/").split("/") if p]
     if len(parts) != 2:
