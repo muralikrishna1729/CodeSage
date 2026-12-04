@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const githubRepoUrlSchema = z.string().url().refine((value) => {
+const githubRepoUrlSchema = z.string().min(1).max(300).url().refine((value) => {
   const url = new URL(value);
   const pathParts = url.pathname.split("/").filter(Boolean);
   return (
@@ -18,15 +18,16 @@ export const ingestRequestSchema = z.object({
 });
 
 export const chatRequestSchema = z.object({
-  question: z.string(),
-  repo_name: z.string(),
+  question: z.string().min(1).max(6_000),
+  repo_name: z.string().min(1).max(200),
   history: z
     .array(
       z.object({
-        role: z.string(),
-        content: z.string(),
+        role: z.string().min(1).max(20),
+        content: z.string().min(1).max(4_000),
       }),
     )
+    .max(12)
     .default([]),
 });
 
