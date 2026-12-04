@@ -1,6 +1,7 @@
 name: codesage-prod
 
-# Production stack: Qdrant + FastAPI backend + Streamlit frontend.
+# Production data/API services. Deploy the Next.js web app separately and
+# expose only its BFF routes to visitors; keep this backend on a private network.
 services:
   qdrant:
     image: qdrant/qdrant:latest
@@ -18,26 +19,15 @@ services:
       REPOS_DIR: /data/repos
       JOB_DB_PATH: /app/data/codesage_jobs.sqlite3
       CODESAGE_API_KEY: "${CODESAGE_API_KEY:?Set CODESAGE_API_KEY in .env}"
+      MAX_CONCURRENT_INGEST_JOBS: "${MAX_CONCURRENT_INGEST_JOBS:-2}"
     volumes:
       - repos_data:/data/repos
       - jobs_data:/app/data
+    # Bind locally; put a trusted reverse proxy/BFF in front of the API.
     ports:
       - "127.0.0.1:8010:8010"
     depends_on:
       - qdrant
-    restart: unless-stopped
-
-  frontend:
-    build: .
-    command: streamlit run app/frontend/streamlit_app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true
-    environment:
-      API_URL: http://backend:8010
-      PYTHONPATH: /app
-      CODESAGE_API_KEY: "${CODESAGE_API_KEY:?Set CODESAGE_API_KEY in .env}"
-    ports:
-      - "8501:8501"
-    depends_on:
-      - backend
     restart: unless-stopped
 
 volumes:
