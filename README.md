@@ -193,6 +193,20 @@ Current safeguards include:
 
 The ingestion semaphore is process-local and assumes a single backend worker. Before public launch, configure edge rate limits for chat and ingestion, keep FastAPI and Qdrant private, and use a shared queue/concurrency mechanism if the backend is scaled across workers or instances. The in-process semaphore alone is not a distributed rate limiter.
 
+### Production launch checklist
+
+- [ ] Pin and validate the Qdrant container version used by both local and production Compose files.
+- [ ] Configure edge-level rate limits on the public Next.js BFF routes for chat and ingestion. Apply separate policies so expensive ingestion requests cannot exhaust chat capacity; choose thresholds based on expected traffic and provider quotas.
+- [ ] Keep the FastAPI service reachable only from the Next.js BFF over a private network or authenticated private service connection. Do not expose port 8010 to the public internet.
+- [ ] Keep Qdrant's REST and gRPC ports private; do not publish them to the public internet.
+- [ ] Keep `CODESAGE_API_KEY` in server-only environment configuration. Never use a `NEXT_PUBLIC_` variable for it.
+- [ ] Keep `CODESAGE_BFF_ENABLED` and `CODESAGE_ENABLE_INGESTION` disabled until the private backend path and edge rate limits have been tested.
+- [ ] Verify the deployment platform's forwarded client-IP behavior before configuring IP-based rate limits. Do not trust arbitrary client-supplied forwarding headers.
+- [ ] If running more than one FastAPI worker or instance, replace process-local ingestion admission control with a shared queue/lock and distributed concurrency limit.
+- [ ] Run a deployment smoke test: health/readiness, repository ingestion, ingestion status polling, chat, and expected 429 behavior under a controlled rate-limit test.
+
+The repository does not prescribe a specific edge provider. Implement the rate-limit policies in the selected hosting platform or trusted reverse proxy, then record the actual policy and thresholds in the deployment runbook.
+
 ## Deployment status and direction
 
 The root Dockerfile builds the FastAPI backend. `docker-compose.prod.yml` runs Qdrant and the backend; it does not launch the retired Streamlit UI. Deploy the Next.js app as a separate server-capable web service and configure its server-side BFF environment variables.
