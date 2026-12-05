@@ -80,7 +80,8 @@ CodeSage/
 │   ├── agent/                 # LangGraph workflow and agent nodes
 │   ├── api/                   # FastAPI routes and service-key validation
 │   ├── ingestion/             # Clone, Tree-sitter, chunking, embeddings, Qdrant
-│   ├── persistence/           # Ingestion job persistence
+│   ├── persistence/           # PostgreSQL/SQLite queue, leases, retries
+│   ├── worker.py              # Standalone ingestion worker process
 │   └── config.py
 ├── web/                       # Next.js App Router frontend and BFF
 ├── tests/                     # Backend tests
@@ -88,7 +89,7 @@ CodeSage/
 ├── assets/                    # Architecture and workflow diagrams
 ├── Dockerfile                 # FastAPI backend image
 ├── docker-compose.yml         # Local Qdrant service
-└── docker-compose.prod.yml    # Qdrant + private FastAPI service
+└── docker-compose.prod.yml    # PostgreSQL + Qdrant + API + worker
 ```
 
 ## Local development
@@ -202,7 +203,7 @@ The ingestion semaphore is process-local and assumes a single backend worker. Be
 - [ ] Keep `CODESAGE_API_KEY` in server-only environment configuration. Never use a `NEXT_PUBLIC_` variable for it.
 - [ ] Keep `CODESAGE_BFF_ENABLED` and `CODESAGE_ENABLE_INGESTION` disabled until the private backend path and edge rate limits have been tested.
 - [ ] Verify the deployment platform's forwarded client-IP behavior before configuring IP-based rate limits. Do not trust arbitrary client-supplied forwarding headers.
-- [ ] If running more than one FastAPI worker or instance, replace process-local ingestion admission control with a shared queue/lock and distributed concurrency limit.
+- [x] Use the PostgreSQL-backed worker queue for multi-process ingestion; configure worker concurrency and monitor queue depth and expired leases.
 - [ ] Run a deployment smoke test: health/readiness, repository ingestion, ingestion status polling, chat, and expected 429 behavior under a controlled rate-limit test.
 
 The repository does not prescribe a specific edge provider. Implement the rate-limit policies in the selected hosting platform or trusted reverse proxy, then record the actual policy and thresholds in the deployment runbook.
