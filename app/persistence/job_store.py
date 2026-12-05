@@ -26,6 +26,13 @@ def _connection():
         conn.rollback(); raise
     finally: conn.close()
 
+def check_connection():
+    """Execute a lightweight query to verify database connectivity."""
+    with _connection() as c:
+        c.execute("SELECT 1").fetchone()
+    return True
+
+
 def init_db():
     with _connection() as c:
         if not _is_postgres(): c.execute("PRAGMA journal_mode=WAL")

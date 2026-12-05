@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import Depends
 from app.api.security import require_api_key
 from app.ingestion.clone import get_repo_name
-from app.ingestion.embed_store import list_ingested_repos
+from app.ingestion.embed_store import client as qdrant_client, list_ingested_repos
 from app.agent.graph import agent_graph
 from app import metrics
 from app.persistence import job_store
@@ -31,6 +31,38 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Agentic Codebase RAG Assistant", dependencies=[Depends(require_api_key)], lifespan=lifespan)
+
+
+@app.get("/health")
+def health():
+    """Public liveness probe; does not depend on external services."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
+def readiness():
+    """Public readiness probe for the durable queue database and vector store."""
+    checks = {}
+
+    try:
+        job_store.check_connection()
+        checks["database"] = "ok"
+    except Exception:
+        checks["database"] = "unavailable"
+
+    try:
+        qdrant_client.get_collections()
+        checks["qdrant"] = "ok"
+    except Exception:
+        checks["qdrant"] = "unavailable"
+
+    if any(status != "ok" for status in checks.values()):
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "not_ready", "checks": checks},
+        )
+
+    return {"status": "ready", "checks": checks}
 
 class IngestRequest(BaseModel):
     repo_url: str = Field(min_length=1, max_length=300)
