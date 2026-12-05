@@ -207,11 +207,36 @@ The ingestion semaphore is process-local and assumes a single backend worker. Be
 
 The repository does not prescribe a specific edge provider. Implement the rate-limit policies in the selected hosting platform or trusted reverse proxy, then record the actual policy and thresholds in the deployment runbook.
 
-## Deployment status and direction
+## Deployment target: Vercel + Render + Qdrant Cloud
 
-The root Dockerfile builds the FastAPI backend. `docker-compose.prod.yml` runs Qdrant and the backend; it does not launch the retired Streamlit UI. Deploy the Next.js app as a separate server-capable web service and configure its server-side BFF environment variables.
+The selected deployment direction for the portfolio/demo environment is:
 
-Do not deploy the Next.js app as a static-only site: its Route Handlers are needed for the server-side API proxy. Cloudflare Workers can host Next.js with a compatible adapter, but the current project configuration still needs a deployment build/preview validation before that target should be considered production-ready.
+| Component | Target | Deployment boundary |
+|---|---|---|
+| Next.js 16 frontend and BFF | Vercel | Server-side Route Handlers; never expose backend/provider secrets to browser code |
+| FastAPI backend | Render Web Service | Public HTTPS endpoint for the free-demo topology; require the existing `X-API-Key` on every backend API request |
+| Vector database | Qdrant Cloud | Managed cluster; connect from FastAPI using the cluster URL, API key, and TLS |
+
+This is a demo-first topology, not a claim of private Vercel-to-Render networking. Vercel and Render are separate providers, so the Vercel BFF reaches a Render free web service over HTTPS. Keep the backend service key strong, server-only, rotated if exposed, and required by every API route. Add independent edge rate limits to the public BFF chat and ingestion routes before enabling public traffic.
+
+### Free-tier constraints that affect readiness
+
+- Vercel Hobby is limited to personal, non-commercial use. Confirm that this fits the intended use before choosing it.
+- Render Free web services sleep after 15 minutes without inbound traffic, have ephemeral filesystems, and cannot receive private-network traffic. A cold start can take about a minute.
+- CodeSage currently uses SQLite for ingestion-job status and local filesystem storage for cloned repositories. Those are not durable on a Render Free web service. Do not enable public ingestion on that plan until job state and repository artifacts have been moved to durable storage, or the backend has an appropriate paid persistent disk.
+- Qdrant Cloud Free is for prototypes and testing: one node, 1 GB RAM, 4 GB disk, no uptime SLA, and automatic suspension/deletion after extended inactivity. It is suitable for a small demo dataset, not a production availability commitment.
+
+### Deployment sequence
+
+1. Validate the Vercel build and preview deployment for the existing `web/` Next.js application.
+2. Prepare the FastAPI service for Render, including durable ingestion-job state and repository artifact storage before enabling ingestion on a free instance.
+3. Create a Qdrant Cloud cluster and configure its endpoint, API key, and TLS settings as server-side Render environment variables.
+4. Configure Vercel's server-only `CODESAGE_API_BASE_URL` and `CODESAGE_API_KEY`; keep BFF and ingestion gates disabled until backend authentication, storage, and rate limits are verified.
+5. Run deployment smoke tests for health/readiness, ingestion, status polling, chat, and rate-limit responses.
+
+The root Dockerfile builds the FastAPI backend. `docker-compose.prod.yml` is for self-hosted deployment and runs Qdrant plus FastAPI; it is not the Vercel/Render/Qdrant Cloud deployment mechanism. Do not expose Qdrant ports publicly.
+
+Do not deploy the Next.js app as a static-only site: its Route Handlers are required for the server-side API proxy.
 
 ## Validation commands
 
