@@ -157,6 +157,28 @@ describe("request validation and access gates", () => {
       },
     },
     {
+      name: "ingestion with a GitHub URL containing a query",
+      invoke: async () => {
+        const route = await loadRoute("ingest");
+        return route.POST!(
+          jsonRequest("/api/codesage/ingest", {
+            repo_url: "https://github.com/acme/widget?ref=main",
+          }),
+        );
+      },
+    },
+    {
+      name: "ingestion with GitHub URL credentials",
+      invoke: async () => {
+        const route = await loadRoute("ingest");
+        return route.POST!(
+          jsonRequest("/api/codesage/ingest", {
+            repo_url: "https://user:pass@github.com/acme/widget",
+          }),
+        );
+      },
+    },
+    {
       name: "chat with an invalid history message",
       invoke: async () => {
         const route = await loadRoute("chat");
@@ -175,6 +197,70 @@ describe("request validation and access gates", () => {
     const response = await invoke();
 
     expect(response.status).toBe(400);
+    expect(upstreamFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: "an oversized chat question",
+      invoke: async () => {
+        const route = await loadRoute("chat");
+        return route.POST!(
+          jsonRequest("/api/codesage/chat", {
+            question: "x".repeat(6_001),
+            repo_name: "acme/widget",
+          }),
+        );
+      },
+    },
+    {
+      label: "too many chat history messages",
+      invoke: async () => {
+        const route = await loadRoute("chat");
+        return route.POST!(
+          jsonRequest("/api/codesage/chat", {
+            question: "Explain this repository",
+            repo_name: "acme/widget",
+            history: Array.from({ length: 13 }, () => ({
+              role: "user",
+              content: "hello",
+            })),
+          }),
+        );
+      },
+    },
+    {
+      label: "an oversized repository URL",
+      invoke: async () => {
+        const route = await loadRoute("ingest");
+        return route.POST!(
+          jsonRequest("/api/codesage/ingest", {
+            repo_url: `https://github.com/${"a".repeat(280)}/repo`,
+          }),
+        );
+      },
+    },
+  ])("rejects $label before an upstream request", async ({ invoke }) => {
+    enableBff(true);
+
+    const response = await invoke();
+
+    expect(response.status).toBe(400);
+    expect(upstreamFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a request body above the BFF byte limit", async () => {
+    enableBff(true);
+    const route = await loadRoute("chat");
+    const response = await route.POST!(
+      jsonRequest("/api/codesage/chat", {
+        question: "x".repeat(140_000),
+        repo_name: "acme/widget",
+      }),
+    );
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: "REQUEST_TOO_LARGE" });
     expect(upstreamFetch).not.toHaveBeenCalled();
   });
 

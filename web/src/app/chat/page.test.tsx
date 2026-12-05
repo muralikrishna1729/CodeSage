@@ -299,7 +299,7 @@ describe("ChatPage", () => {
       fireEvent.change(textarea, { target: { value: "What is the source?" } });
       fireEvent.click(screen.getByRole("button", { name: /submit/i }));
       await waitFor(() =>
-        expect(screen.getByText(/answer source: kb/i)).toBeInTheDocument()
+        expect(screen.getByText(/source · codebase/i)).toBeInTheDocument()
       );
     });
   });

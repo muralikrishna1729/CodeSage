@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import type { ReactNode } from "react";
 import type { Metadata } from "next";
 import "./globals.css";
 import { StoreProvider } from "@/components/providers/store-provider";
@@ -9,7 +10,7 @@ export const metadata: Metadata = {
     "A focused workspace for indexed codebases and CodeSage backend signals.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
       <head>

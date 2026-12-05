@@ -123,3 +123,40 @@ def test_get_repo_map_chunk_returns_commit_sha(monkeypatch):
     assert result is not None
     assert result["commit_sha"] == COMMIT_SHA
     assert result["file_path"] == "REPO_MAP"
+
+
+def test_store_repo_map_bounds_embedding_but_preserves_full_manifest(monkeypatch):
+    setup_models(monkeypatch)
+    long_tree = "src/" + ("\n  module.py" * 1000)
+    captured_embedding_text = []
+    captured_upsert = {}
+
+    monkeypatch.setattr(
+        embed_store,
+        "build_repo_map",
+        lambda path: {"directory_tree": long_tree, "key_files": {"README.md": "end-of-map"}},
+    )
+    monkeypatch.setattr(
+        embed_store,
+        "_embed_documents",
+        lambda texts: (
+            captured_embedding_text.extend(texts) or [[0.1] * 768 for _ in texts]
+        ),
+    )
+    monkeypatch.setattr(
+        embed_store.client,
+        "upsert",
+        lambda **kwargs: captured_upsert.update(kwargs),
+    )
+
+    embed_store.store_repo_map(
+        repo_path="fake/path",
+        repo_name="owner/large-repo",
+        commit_sha=COMMIT_SHA,
+    )
+
+    payload = captured_upsert["points"][0].payload
+    assert len(captured_embedding_text) == 1
+    assert len(captured_embedding_text[0]) <= 3000
+    assert payload["content"].endswith("--- README.md ---\nend-of-map\n\n")
+    assert len(payload["content"]) > len(captured_embedding_text[0])
