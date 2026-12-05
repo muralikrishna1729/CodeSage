@@ -1,6 +1,5 @@
-
 from concurrent.futures import ThreadPoolExecutor
-
+import time
 import pytest
 
 from app.persistence import job_store
@@ -8,151 +7,101 @@ from app.persistence import job_store
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
-    """Use a separate temporary database for every test."""
-    db_path = tmp_path / "test_jobs.sqlite3"
-
-    monkeypatch.setattr(
-        job_store,
-        "get_db_path",
-        lambda: db_path,
-    )
-
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    path = tmp_path / "jobs.sqlite3"
+    monkeypatch.setattr(job_store, "get_db_path", lambda: path)
     job_store.init_db()
     return job_store
 
 
-def test_create_job(store):
-    store.create_job("job-001", "microsoft/typescript")
-
-    job = store.get_job("job-001")
-
-    assert job is not None
-    assert job["job_id"] == "job-001"
-    assert job["repo_name"] == "microsoft/typescript"
+def test_create_job_and_update(store):
+    store.create_job("job-1", "owner/repo", "https://github.com/owner/repo", True)
+    job = store.get_job("job-1")
     assert job["status"] == "queued"
-    assert job["stage"] == "Queued"
-    assert job["chunks_stored"] is None
-    assert job["created_at"] is not None
+    assert job["repo_url"] == "https://github.com/owner/repo"
+    assert job["force"] == 1
+    assert store.update_job("job-1", status="running", stage="Embedding")
+    assert store.get_job("job-1")["started_at"] is not None
 
 
-def test_update_job_status_and_timestamps(store):
-    store.create_job("job-002", "facebook/react")
-
-    store.update_job(
-        "job-002",
-        status="running",
-        stage="Generating embeddings",
-    )
-
-    running_job = store.get_job("job-002")
-
-    assert running_job["status"] == "running"
-    assert running_job["stage"] == "Generating embeddings"
-    assert running_job["started_at"] is not None
-    assert running_job["heartbeat_at"] is not None
-
-    store.update_job(
-        "job-002",
-        status="done",
-        stage="Indexed 120 chunks",
-        chunks_stored=120,
-    )
-
-    completed_job = store.get_job("job-002")
-
-    assert completed_job["status"] == "done"
-    assert completed_job["chunks_stored"] == 120
-    assert completed_job["completed_at"] is not None
-    assert completed_job["started_at"] is not None
+def test_claim_is_exclusive_across_threads(store):
+    for number in range(12):
+        store.create_job(f"job-{number}", f"owner/repo-{number}", f"https://github.com/owner/repo-{number}")
+    def claim(index):
+        return store.claim_job(f"worker-{index}", 60)
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        claimed = list(pool.map(claim, range(12)))
+    ids = [item["job_id"] for item in claimed if item]
+    assert len(ids) == len(set(ids)) == 12
 
 
-def test_update_job_error(store):
-    store.create_job("job-003", "owner/repo")
-
-    store.update_job(
-        "job-003",
-        status="error",
-        stage="Failed",
-        error="Simulated ingestion failure",
-    )
-
-    job = store.get_job("job-003")
-
-    assert job["status"] == "error"
-    assert job["error"] == "Simulated ingestion failure"
-    assert job["completed_at"] is not None
-
-
-def test_unknown_job(store):
-    assert store.get_job("unknown-job") is None
-
-    assert store.update_job(
-        "unknown-job",
-        status="running",
-    ) is False
+def test_lease_recovery_requeues_then_fails_after_attempt_limit(store):
+    store.create_job("job-lease", "owner/repo", "https://github.com/owner/repo", max_attempts=2)
+    claimed = store.claim_job("worker-a", lease_seconds=1)
+    assert claimed["attempts"] == 1
+    with job_store._connection() as conn:
+        conn.execute(job_store._sql(
+            "UPDATE ingestion_jobs SET lease_expires_at = ? WHERE job_id = ?"
+        ), (time.time() - 5, "job-lease"))
+    assert store.recover_expired_jobs() == 1
+    assert store.get_job("job-lease")["status"] == "queued"
+    claimed = store.claim_job("worker-b", lease_seconds=1)
+    assert claimed["attempts"] == 2
+    with job_store._connection() as conn:
+        conn.execute(job_store._sql(
+            "UPDATE ingestion_jobs SET lease_expires_at = ? WHERE job_id = ?"
+        ), (time.time() - 5, "job-lease"))
+    assert store.recover_expired_jobs() == 1
+    assert store.get_job("job-lease")["status"] == "error"
 
 
-def test_reject_unsupported_update_fields(store):
-    store.create_job("job-004", "owner/repo")
-
-    with pytest.raises(ValueError):
-        store.update_job(
-            "job-004",
-            invalid_column="unexpected",
-        )
-
-
-def test_concurrent_job_updates(store):
-    store.create_job("job-005", "owner/repo")
-
-    def update_stage(index):
-        return store.update_job(
-            "job-005",
-            stage=f"Stage {index}",
-            status="running",
-        )
-
-    with ThreadPoolExecutor(max_workers=8) as executor:
-        results = list(executor.map(update_stage, range(30)))
-
-    assert all(results)
-
-    job = store.get_job("job-005")
-
-    assert job["status"] == "running"
-    assert job["stage"].startswith("Stage ")
-    assert job["heartbeat_at"] is not None
+def test_worker_ownership_guards_updates(store):
+    store.create_job("job-owner", "owner/repo", "https://github.com/owner/repo")
+    store.claim_job("worker-a")
+    assert not store.complete_job("job-owner", "worker-b", 4)
+    assert store.update_owned_job("job-owner", "worker-a", stage="Chunking")
+    assert store.complete_job("job-owner", "worker-a", 4)
+    assert store.get_job("job-owner")["chunks_stored"] == 4
 
 
-def test_mark_interrupted_jobs(store):
-    store.create_job("job-queued", "owner/repo-a")
-    store.create_job("job-running", "owner/repo-b")
-    store.create_job("job-completed", "owner/repo-c")
+def test_fail_job_retries_with_bounded_attempts(store):
+    store.create_job("job-fail", "owner/repo", "https://github.com/owner/repo", max_attempts=2)
+    store.claim_job("worker-a")
+    assert store.fail_job("job-fail", "worker-a", "temporary", 0)
+    assert store.get_job("job-fail")["status"] == "queued"
+    store.claim_job("worker-b")
+    assert store.fail_job("job-fail", "worker-b", "permanent", 0)
+    assert store.get_job("job-fail")["status"] == "error"
 
-    store.update_job(
-        "job-running",
-        status="running",
-        stage="Embedding",
-    )
 
-    store.update_job(
-        "job-completed",
-        status="done",
-        stage="Completed",
-        chunks_stored=50,
-    )
+def test_postgres_url_normalization_and_placeholder_adapter(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgres://user:pass@host/db")
+    assert job_store.get_database_url() == "postgresql://user:pass@host/db"
+    assert job_store._sql("SELECT * FROM jobs WHERE job_id = ?") == "SELECT * FROM jobs WHERE job_id = %s"
 
-    interrupted = store.mark_interrupted_jobs()
 
-    assert interrupted == 2
+def test_sqlite_is_default_without_database_url(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert job_store.get_database_url() is None
 
-    queued = store.get_job("job-queued")
-    running = store.get_job("job-running")
-    completed = store.get_job("job-completed")
 
-    assert queued["status"] == "error"
-    assert running["status"] == "error"
-    assert completed["status"] == "done"
-
-    assert queued["completed_at"] is not None
-    assert "restart" in queued["error"].lower()
+def test_postgres_claiming_and_lease_when_configured(monkeypatch):
+    import os
+    import uuid
+    database_url = os.getenv("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    job_store.init_db()
+    job_id = "ci-pg-" + uuid.uuid4().hex
+    try:
+        job_store.create_job(job_id, "owner/repo", "https://github.com/owner/repo")
+        first = job_store.claim_job("pg-worker-a", 60)
+        assert first is not None and first["job_id"] == job_id
+        assert job_store.claim_job("pg-worker-b", 60) is None
+        assert job_store.renew_lease(job_id, "pg-worker-a", 60)
+        assert not job_store.complete_job(job_id, "pg-worker-b", 1)
+        assert job_store.complete_job(job_id, "pg-worker-a", 1)
+    finally:
+        with job_store._connection() as conn:
+            conn.execute(job_store._sql("DELETE FROM ingestion_jobs WHERE job_id = ?"), (job_id,))

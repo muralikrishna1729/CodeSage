@@ -39,7 +39,7 @@ The assistant retrieves code chunks and repository-level structural context befo
 ### Ingestion and retrieval
 
 1. Validate a public HTTPS GitHub repository URL.
-2. Clone the repository and identify its commit revision.
+2. Clone the repository into a temporary workspace and identify its commit revision. The workspace is deleted after ingestion.
 3. Parse supported source files with Tree-sitter and create AST-aware chunks.
 4. Generate dense embeddings with Gemini and lexical sparse vectors.
 5. Store vectors, source metadata, and repository manifest data in Qdrant.
@@ -69,7 +69,7 @@ The workflow routes a question, retrieves evidence when appropriate, grades retr
 | Vector database | Qdrant | Hybrid retrieval and repository metadata |
 | LLM providers | Groq, OpenRouter | Agent response generation and fallback |
 | Web search | Tavily, DuckDuckGo | External evidence when needed |
-| Job persistence | SQLite | Ingestion job status |
+| Job persistence | PostgreSQL (`DATABASE_URL`) / SQLite fallback | Durable hosted job records; local SQLite development |
 | Testing | Pytest, Vitest, Testing Library | Backend and frontend validation |
 
 ## Project structure
@@ -80,7 +80,8 @@ CodeSage/
 │   ├── agent/                 # LangGraph workflow and agent nodes
 │   ├── api/                   # FastAPI routes and service-key validation
 │   ├── ingestion/             # Clone, Tree-sitter, chunking, embeddings, Qdrant
-│   ├── persistence/           # Ingestion job persistence
+│   ├── persistence/           # PostgreSQL/SQLite queue, leases, retries
+│   ├── worker.py              # Standalone ingestion worker process
 │   └── config.py
 ├── web/                       # Next.js App Router frontend and BFF
 ├── tests/                     # Backend tests
@@ -88,7 +89,7 @@ CodeSage/
 ├── assets/                    # Architecture and workflow diagrams
 ├── Dockerfile                 # FastAPI backend image
 ├── docker-compose.yml         # Local Qdrant service
-└── docker-compose.prod.yml    # Qdrant + private FastAPI service
+└── docker-compose.prod.yml    # PostgreSQL + Qdrant + API + worker
 ```
 
 ## Local development
@@ -193,11 +194,58 @@ Current safeguards include:
 
 The ingestion semaphore is process-local and assumes a single backend worker. Before public launch, configure edge rate limits for chat and ingestion, keep FastAPI and Qdrant private, and use a shared queue/concurrency mechanism if the backend is scaled across workers or instances. The in-process semaphore alone is not a distributed rate limiter.
 
-## Deployment status and direction
+### Production launch checklist
 
-The root Dockerfile builds the FastAPI backend. `docker-compose.prod.yml` runs Qdrant and the backend; it does not launch the retired Streamlit UI. Deploy the Next.js app as a separate server-capable web service and configure its server-side BFF environment variables.
+- [x] Pin the Qdrant container version used by both local and production Compose files (`qdrant/qdrant:v1.20.3`).
+- [ ] Configure edge-level rate limits on the public Next.js BFF routes for chat and ingestion. Apply separate policies so expensive ingestion requests cannot exhaust chat capacity; choose thresholds based on expected traffic and provider quotas.
+- [ ] Protect the FastAPI service with the server-to-server API key. On the selected free Vercel + Render topology, the BFF uses public HTTPS; private networking is not available.
+- [ ] Keep Qdrant's REST and gRPC ports private; do not publish them to the public internet.
+- [ ] Keep `CODESAGE_API_KEY` in server-only environment configuration. Never use a `NEXT_PUBLIC_` variable for it.
+- [ ] Keep `CODESAGE_BFF_ENABLED` and `CODESAGE_ENABLE_INGESTION` disabled until the private backend path and edge rate limits have been tested.
+- [ ] Verify the deployment platform's forwarded client-IP behavior before configuring IP-based rate limits. Do not trust arbitrary client-supplied forwarding headers.
+- [x] Use the PostgreSQL-backed worker queue for multi-process ingestion; configure worker concurrency and monitor queue depth and expired leases.
+- [ ] Run a deployment smoke test: health/readiness, repository ingestion, ingestion status polling, chat, and expected 429 behavior under a controlled rate-limit test.
 
-Do not deploy the Next.js app as a static-only site: its Route Handlers are needed for the server-side API proxy. Cloudflare Workers can host Next.js with a compatible adapter, but the current project configuration still needs a deployment build/preview validation before that target should be considered production-ready.
+The repository does not prescribe a specific edge provider. Implement the rate-limit policies in the selected hosting platform or trusted reverse proxy, then record the actual policy and thresholds in the deployment runbook.
+
+### Ingestion persistence status
+
+- `DATABASE_URL` selects PostgreSQL through psycopg; legacy `postgres://` URLs are normalized to `postgresql://`.
+- If `DATABASE_URL` is unset, the existing SQLite store and `JOB_DB_PATH` behavior remain available for local development.
+- Hosted GitHub clones are created under a per-ingestion temporary directory and removed on success, skip, or failure. Qdrant remains the durable store for indexed code chunks and repository manifests.
+- **Not yet restart-safe:** the async ingestion worker still runs in a daemon thread inside the API process. Job records survive when PostgreSQL is configured, but in-flight work is marked interrupted after a backend restart.
+
+## Deployment target: Vercel + Render + Qdrant Cloud
+
+The selected deployment direction for the portfolio/demo environment is:
+
+| Component | Target | Deployment boundary |
+|---|---|---|
+| Next.js 16 frontend and BFF | Vercel | Server-side Route Handlers; never expose backend/provider secrets to browser code |
+| FastAPI backend | Render Web Service | Public HTTPS endpoint for the free-demo topology; require the existing `X-API-Key` on every backend API request |
+| Vector database | Qdrant Cloud | Managed cluster; connect from FastAPI using the cluster URL, API key, and TLS |
+
+This is a demo-first topology, not a claim of private Vercel-to-Render networking. Vercel and Render are separate providers, so the Vercel BFF reaches a Render free web service over HTTPS. Keep the backend service key strong, server-only, rotated if exposed, and required by every API route. Add independent edge rate limits to the public BFF chat and ingestion routes before enabling public traffic.
+
+### Free-tier constraints that affect readiness
+
+- Vercel Hobby is limited to personal, non-commercial use. Confirm that this fits the intended use before choosing it.
+- Render Free web services sleep after 15 minutes without inbound traffic, have ephemeral filesystems, and cannot receive private-network traffic. A cold start can take about a minute.
+- Hosted ingestion job records use PostgreSQL when `DATABASE_URL` is configured; SQLite remains the local-development fallback. Set `DATABASE_URL` to a managed PostgreSQL connection string (for example, Neon) on Render. Remote Git clones now use disposable temporary workspaces and are deleted after ingestion; indexed chunks and repository manifests remain in Qdrant. No clone object-storage bucket is required for the current ingestion flow.
+- The current ingestion executor is still a process-local daemon thread. PostgreSQL preserves job records, but a Render restart can interrupt an active job; the startup recovery currently marks it as interrupted rather than resuming it. Do not describe this as a durable queue until the separate worker/queue milestone is implemented.
+- Qdrant Cloud Free is for prototypes and testing: one node, 1 GB RAM, 4 GB disk, no uptime SLA, and automatic suspension/deletion after extended inactivity. It is suitable for a small demo dataset, not a production availability commitment.
+
+### Deployment sequence
+
+1. Validate the Vercel build and preview deployment for the existing `web/` Next.js application.
+2. Configure managed PostgreSQL and `DATABASE_URL` for durable job records. Remote source clones are temporary; separately decide whether to add a durable worker service before enabling public ingestion.
+3. Create a Qdrant Cloud cluster and configure its endpoint, API key, and TLS settings as server-side Render environment variables.
+4. Configure Vercel's server-only `CODESAGE_API_BASE_URL` and `CODESAGE_API_KEY`; keep BFF and ingestion gates disabled until backend authentication, storage, and rate limits are verified.
+5. Run deployment smoke tests for health/readiness, ingestion, status polling, chat, and rate-limit responses.
+
+The root Dockerfile builds the FastAPI backend. `docker-compose.prod.yml` is for self-hosted deployment and runs Qdrant plus FastAPI; it is not the Vercel/Render/Qdrant Cloud deployment mechanism. Do not expose Qdrant ports publicly.
+
+Do not deploy the Next.js app as a static-only site: its Route Handlers are required for the server-side API proxy.
 
 ## Validation commands
 

@@ -113,16 +113,16 @@ def test_ingest_request_rejects_oversized_repository_url():
         routes.IngestRequest(repo_url="https://github.com/" + ("a" * 400) + "/repo")
 
 
-def test_async_ingestion_rejects_when_capacity_is_full(client, monkeypatch):
-    class FullSemaphore:
-        def acquire(self, blocking=False):
-            return False
-
-    monkeypatch.setattr(routes, "_INGEST_SEMAPHORE", FullSemaphore())
+def test_async_ingestion_persists_job_without_running_ingestion(client, monkeypatch):
+    recorded = {}
+    monkeypatch.setattr(routes.job_store, "create_job",
+                        lambda *args, **kwargs: recorded.update(args=args, kwargs=kwargs))
+    monkeypatch.setattr(routes, "ingest_repo",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("API must not ingest")))
     response = client.post(
         "/ingest/async",
-        json={"repo_url": "https://github.com/owner/repo"},
+        json={"repo_url": "https://github.com/owner/repo", "force": True},
         headers={"X-API-Key": "test-secret-key"},
     )
-
-    assert response.status_code == 429
+    assert response.status_code == 202
+    assert recorded["args"][1:4] == ("owner/repo", "https://github.com/owner/repo", True)

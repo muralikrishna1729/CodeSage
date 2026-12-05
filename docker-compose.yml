@@ -2,7 +2,7 @@ name: codesage-dev
 
 services:
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.20.3
     ports:
       - "6335:6333"
       - "6336:6334"
