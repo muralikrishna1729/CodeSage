@@ -156,3 +156,20 @@ def test_mark_interrupted_jobs(store):
 
     assert queued["completed_at"] is not None
     assert "restart" in queued["error"].lower()
+
+
+
+def test_postgres_url_normalization_and_placeholder_adapter(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgres://user:pass@host/db")
+    assert job_store.get_database_url() == "postgresql://user:pass@host/db"
+    assert job_store._sql("SELECT * FROM jobs WHERE job_id = ?") == (
+        "SELECT * FROM jobs WHERE job_id = %s"
+    )
+
+
+def test_sqlite_remains_default_without_database_url(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert job_store.get_database_url() is None
+    assert job_store._sql("SELECT * FROM jobs WHERE job_id = ?") == (
+        "SELECT * FROM jobs WHERE job_id = ?"
+    )
