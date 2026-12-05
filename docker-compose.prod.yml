@@ -4,7 +4,7 @@ name: codesage-prod
 # expose only its BFF routes to visitors; keep this backend on a private network.
 services:
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.20.3
     volumes:
       - qdrant_data:/qdrant/storage
     restart: unless-stopped
