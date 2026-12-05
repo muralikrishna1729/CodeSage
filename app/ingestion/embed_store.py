@@ -4,6 +4,7 @@ import uuid
 import threading
 import inspect
 import logging
+import tempfile
 from pathlib import Path
 from functools import wraps
 
@@ -438,15 +439,15 @@ def _serialize_repo_ingestion(func):
 # Main ingestion entry point
 # ---------------------------------------------------------------------------
 
-@_serialize_repo_ingestion
-def ingest_repo(
+def _ingest_repo_impl(
     repo_url_or_path: str,
     collection: str = settings.collection_name,
     force: bool = False,
     repo_name: str | None = None,
     progress=None,
+    workspace_dir: str | Path | None = None,
 ) -> int:
-    """Stage a complete repository generation, publish it, then retire the old one."""
+    """Run ingestion, optionally cloning remote sources into an isolated workspace."""
     _stage(progress, f"Preparing collection '{collection}' ...")
     ensure_collection(collection)
 
@@ -457,7 +458,7 @@ def ingest_repo(
             raise ValueError(
                 f"Repository name mismatch: expected {canonical_name}, got {repo_name}"
             )
-        path = clean_repo(repo_url_or_path, force=force)
+        path = clean_repo(repo_url_or_path, force=force, base_dir=workspace_dir)
         name = canonical_name
     else:
         path = Path(repo_url_or_path).resolve()
@@ -481,19 +482,15 @@ def ingest_repo(
         _stage(progress, "No chunks found; existing indexed generation was left unchanged.")
         return 0
 
-    # Capture the old publication before writing anything for the new generation.
     old_manifest = _get_manifest_point(name, collection)
     old_generation = None
     if old_manifest:
         old_generation = old_manifest.get("active_generation") or old_manifest.get("generation")
 
-    # Generation IDs are created internally so every ingestion attempt is unique.
     staging_generation = _generate_staging_generation()
     if not isinstance(staging_generation, str) or not staging_generation.strip():
         raise ValueError("The staging generation must be a non-empty string")
     if old_generation and staging_generation == old_generation:
-        # Never allow staging cleanup or publication to target the currently
-        # active generation, even in the event of an injected UUID collision.
         raise ValueError(
             "The staging generation must differ from the currently active generation"
         )
@@ -511,8 +508,6 @@ def ingest_repo(
         if n <= 0:
             raise RuntimeError("Chunk storage returned no stored points; manifest was not published")
     except Exception:
-        # The generation is not published yet. Cleaning only this staging ID
-        # cannot affect the previously active generation.
         try:
             delete_points_by_generation(name, staging_generation, collection)
         except Exception:
@@ -530,8 +525,6 @@ def ingest_repo(
             generation=staging_generation,
         )
     except Exception as publish_error:
-        # A transport timeout can occur after Qdrant has applied the upsert.
-        # Read back the manifest before deciding whether publication happened.
         try:
             published_manifest = _get_manifest_point(name, collection)
         except Exception as read_error:
@@ -565,13 +558,42 @@ def ingest_repo(
                 f"Manifest read-back did not confirm generation {staging_generation}; previous generation was preserved"
             )
 
-    # Publication is now confirmed. Only now can the old chunk generation retire.
     if old_generation and old_generation != staging_generation:
         delete_points_by_generation(name, old_generation, collection)
         _stage(progress, f"Retired previous generation '{old_generation}'.")
 
     _stage(progress, f"Repository '{name}' is published at generation '{staging_generation}'.")
     return n
+
+
+@_serialize_repo_ingestion
+def ingest_repo(
+    repo_url_or_path: str,
+    collection: str = settings.collection_name,
+    force: bool = False,
+    repo_name: str | None = None,
+    progress=None,
+) -> int:
+    """Ingest remote repositories in a disposable workspace; keep local paths intact."""
+    is_remote = "://" in repo_url_or_path or repo_url_or_path.startswith("git@")
+    if not is_remote:
+        return _ingest_repo_impl(
+            repo_url_or_path,
+            collection=collection,
+            force=force,
+            repo_name=repo_name,
+            progress=progress,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="codesage-ingest-") as workspace:
+        return _ingest_repo_impl(
+            repo_url_or_path,
+            collection=collection,
+            force=force,
+            repo_name=repo_name,
+            progress=progress,
+            workspace_dir=workspace,
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,57 @@
+name: CodeSage Scheduled Ingestion Worker
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Do not cancel an active ingestion run. A newer pending run may replace an
+# older pending run, which is safe because queued work remains in PostgreSQL.
+concurrency:
+  group: codesage-ingestion-worker
+  cancel-in-progress: false
+
+jobs:
+  ingestion:
+    name: Process one ingestion job
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      QDRANT_HOST: ${{ secrets.QDRANT_URL }}
+      QDRANT_API_KEY: ${{ secrets.QDRANT_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      WORKER_LEASE_SECONDS: "120"
+      WORKER_HEARTBEAT_SECONDS: "30"
+      LOG_LEVEL: INFO
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in DATABASE_URL QDRANT_HOST QDRANT_API_KEY GEMINI_API_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing required GitHub Actions secret: ${name}"
+              exit 1
+            fi
+          done
+
+      - name: Process one ingestion job
+        run: python -m app.worker --once

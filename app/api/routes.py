@@ -1,6 +1,5 @@
 import os
 import sys
-import threading
 import time
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -15,53 +14,59 @@ sys.path.insert(
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from pathlib import Path
-from starlette.concurrency import run_in_threadpool
 from fastapi import Depends
 from app.api.security import require_api_key
 from app.ingestion.clone import get_repo_name
-from app.ingestion.embed_store import ingest_repo, list_ingested_repos, warmup
+from app.ingestion.embed_store import client as qdrant_client, list_ingested_repos
 from app.agent.graph import agent_graph
 from app import metrics
 from app.persistence import job_store
-from app.config import settings
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Warm the embedding models before serving traffic.
-
-    Without this, the first chat request pays the full SentenceTransformer +
-    BM25 load inside `retrieve_kb`, which shows up as a bogus ~7s p99 in the
-    latency metrics. The warm-up runs in a threadpool because it is blocking
-    (model load + CPU encode).
-    """
+    """Initialize durable job storage; do not load embedding models in the API."""
     job_store.init_db()
-    interrupted = job_store.mark_interrupted_jobs()
-    if interrupted:
-        print(f"[startup] Marked {interrupted} interrupted ingestion jobs")
-
-    try:
-        elapsed = await run_in_threadpool(warmup)
-        print(f"[startup] embedding models warm in {elapsed}s")
-    except Exception as e:
-        # A failed warm-up must not stop the server — the models will just load
-        # lazily on the first request instead.
-        print(f"[startup] warmup failed ({e}); models will load on first request")
     yield
 
 
 app = FastAPI(title="Agentic Codebase RAG Assistant", dependencies=[Depends(require_api_key)], lifespan=lifespan)
 
-# Process-local admission control for the single-worker deployment model.
-_INGEST_SEMAPHORE = threading.BoundedSemaphore(settings.max_concurrent_ingest_jobs)
+
+@app.get("/health")
+def health():
+    """Public liveness probe; does not depend on external services."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
+def readiness():
+    """Public readiness probe for the durable queue database and vector store."""
+    checks = {}
+
+    try:
+        job_store.check_connection()
+        checks["database"] = "ok"
+    except Exception:
+        checks["database"] = "unavailable"
+
+    try:
+        qdrant_client.get_collections()
+        checks["qdrant"] = "ok"
+    except Exception:
+        checks["qdrant"] = "unavailable"
+
+    if any(status != "ok" for status in checks.values()):
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "not_ready", "checks": checks},
+        )
+
+    return {"status": "ready", "checks": checks}
 
 class IngestRequest(BaseModel):
     repo_url: str = Field(min_length=1, max_length=300)
     force: bool = False 
-
-class IngestResponse(BaseModel):
-    repo_name:str 
-    chunks_stored: int 
 
 class IngestJobAccepted(BaseModel):
     job_id: str
@@ -75,6 +80,7 @@ class IngestJobStatus(BaseModel):
     chunks_stored: int | None = None
     elapsed_s: float = 0.0
     error: str | None = None
+    attempts: int = 0
 
 class RepoResponse(BaseModel):
     repo_name: str
@@ -191,105 +197,23 @@ def validate_github_url(repo_url: str) -> None:
         )
 
 
-@app.post("/ingest", response_model=IngestResponse)
-def ingest(req:IngestRequest):
-    validate_github_url(req.repo_url)  # ensure only HTTPS GitHub URLs are accepted
-    try:
-        repo_name = _derive_repo_name(req.repo_url)
-        # Full pipeline: clean clone (URLs) -> chunk -> delete stale points ->
-        # store chunks -> store REPO_MAP structural context.
-        n = ingest_repo(req.repo_url, force=req.force, repo_name=repo_name)
-        return IngestResponse(repo_name=repo_name,chunks_stored=n)
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# ----------------------------------------------------------------------
-# Async ingestion (what the UIs use)
-# ----------------------------------------------------------------------
-# Ingesting a real repo takes minutes: AST chunking, CPU embedding of every
-# chunk (~1.2s per batch of 32), upsert, then the REPO_MAP encode. That outlives
-# any sane HTTP client timeout, and uvicorn keeps running the handler after the
-# client disconnects — so a browser that gave up still got the repo indexed
-# while showing an error, and never learned the repo name.
-#
-# /ingest/async therefore returns 202 immediately and clients poll
-# /ingest/status/{job_id} for the current stage. The synchronous /ingest above
-# stays for CLI/API callers that genuinely want to block.
-#
-# Jobs live in this process only (fine for the single worker this app runs):
-# a --reload/restart drops them, and the status endpoint then returns 404, which
-# the frontends treat as "job lost — fall back to /repos".
-def _update_job(job_id: str, **fields) -> None:
-    """Persist ingestion progress and status."""
-    job_store.update_job(job_id, **fields)
-
-
-def _run_ingest_job(
-    job_id: str,
-    repo_url: str,
-    force: bool,
-    repo_name: str,
-) -> None:
-    """Background worker with persistent job tracking."""
-    try:
-        _update_job(
-            job_id,
-            status="running",
-            stage="Starting ...",
-        )
-        n = ingest_repo(
-            repo_url,
-            force=force,
-            repo_name=repo_name,
-            progress=lambda stage: _update_job(
-                job_id,
-                stage=stage,
-            ),
-        )
-        _update_job(
-            job_id,
-            status="done",
-            stage=f"Indexed {n} chunks",
-            chunks_stored=n,
-        )
-    except Exception as e:
-        _update_job(
-            job_id,
-            status="error",
-            stage="Failed",
-            error=str(e),
-        )
-    finally:
-        _INGEST_SEMAPHORE.release()
+@app.post("/ingest", response_model=IngestJobAccepted, status_code=202)
+def ingest(req: IngestRequest):
+    """Compatibility endpoint: enqueue work instead of executing it in the API."""
+    return ingest_async(req)
 
 
 @app.post("/ingest/async", response_model=IngestJobAccepted, status_code=202)
 def ingest_async(req: IngestRequest):
-    """Queue an ingestion and return immediately; poll /ingest/status/{job_id}."""
-    validate_github_url(req.repo_url)  # ensure only HTTPS GitHub URLs are accepted
-    if not _INGEST_SEMAPHORE.acquire(blocking=False):
-        raise HTTPException(
-            status_code=429,
-            detail="Ingestion capacity is currently full; retry later",
-        )
-
+    """Persist the complete request for the independent worker and return immediately."""
+    validate_github_url(req.repo_url)
+    repo_name = _derive_repo_name(req.repo_url)
+    job_id = uuid4().hex
     try:
-        repo_name = _derive_repo_name(req.repo_url)
-        job_id = uuid4().hex
-        job_store.create_job(job_id, repo_name)
-        threading.Thread(
-            target=_run_ingest_job,
-            args=(job_id, req.repo_url, req.force, repo_name),
-            name=f"ingest-{repo_name}",
-            daemon=True,
-        ).start()
-        return IngestJobAccepted(job_id=job_id, repo_name=repo_name)
-    except Exception:
-        _INGEST_SEMAPHORE.release()
-        raise
+        job_store.create_job(job_id, repo_name, repo_url=req.repo_url, force=req.force)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Ingestion queue is temporarily unavailable") from exc
+    return IngestJobAccepted(job_id=job_id, repo_name=repo_name)
 
 
 @app.get("/ingest/status/{job_id}", response_model=IngestJobStatus)
@@ -309,6 +233,7 @@ def ingest_status(job_id: str):
         chunks_stored=job["chunks_stored"],
         elapsed_s=elapsed_s,
         error=job["error"],
+        attempts=job.get("attempts", 0),
     )
 
 @app.get("/metrics")

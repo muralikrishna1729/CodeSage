@@ -200,3 +200,21 @@ def test_different_repositories_can_ingest_concurrently(
 
         assert first.result(timeout=10) == 1
         assert second.result(timeout=10) == 1
+
+
+
+def test_remote_ingestion_workspace_is_removed_after_completion(monkeypatch):
+    captured = {}
+
+    def fake_ingest(repo_url_or_path, **kwargs):
+        workspace = kwargs["workspace_dir"]
+        captured["workspace"] = workspace
+        assert workspace is not None
+        assert __import__("pathlib").Path(workspace).is_dir()
+        return 7
+
+    monkeypatch.setattr(embed_store, "_ingest_repo_impl", fake_ingest)
+    result = embed_store.ingest_repo(REPO_A)
+
+    assert result == 7
+    assert not __import__("pathlib").Path(captured["workspace"]).exists()
