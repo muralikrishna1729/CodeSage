@@ -1,36 +1,50 @@
 name: codesage-prod
-
-# Production data/API services. Deploy the Next.js web app separately and
-# expose only its BFF routes to visitors; keep this backend on a private network.
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: codesage
+      POSTGRES_USER: codesage
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U codesage -d codesage"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
   qdrant:
     image: qdrant/qdrant:v1.20.3
-    volumes:
-      - qdrant_data:/qdrant/storage
+    volumes: [qdrant_data:/qdrant/storage]
     restart: unless-stopped
-
   backend:
     build: .
     command: uvicorn app.api.routes:app --host 0.0.0.0 --port 8010
     env_file: .env
     environment:
+      DATABASE_URL: postgresql://codesage:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/codesage
       QDRANT_HOST: qdrant
       QDRANT_PORT: "6333"
-      REPOS_DIR: /data/repos
-      JOB_DB_PATH: /app/data/codesage_jobs.sqlite3
-      CODESAGE_API_KEY: "${CODESAGE_API_KEY:?Set CODESAGE_API_KEY in .env}"
-      MAX_CONCURRENT_INGEST_JOBS: "${MAX_CONCURRENT_INGEST_JOBS:-2}"
-    volumes:
-      - repos_data:/data/repos
-      - jobs_data:/app/data
-    # Bind locally; put a trusted reverse proxy/BFF in front of the API.
-    ports:
-      - "127.0.0.1:8010:8010"
+      CODESAGE_API_KEY: ${CODESAGE_API_KEY:?Set CODESAGE_API_KEY in .env}
+    ports: ["127.0.0.1:8010:8010"]
     depends_on:
-      - qdrant
+      postgres: {condition: service_healthy}
+      qdrant: {condition: service_started}
     restart: unless-stopped
-
+  worker:
+    build: .
+    command: python -m app.worker
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://codesage:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/codesage
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+      WORKER_LEASE_SECONDS: ${WORKER_LEASE_SECONDS:-120}
+      WORKER_HEARTBEAT_SECONDS: ${WORKER_HEARTBEAT_SECONDS:-30}
+    depends_on:
+      postgres: {condition: service_healthy}
+      qdrant: {condition: service_started}
+    restart: unless-stopped
 volumes:
+  postgres_data:
   qdrant_data:
-  repos_data:
-  jobs_data:
